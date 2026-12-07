@@ -222,7 +222,7 @@ enum SelfCheck {
     private static func checkAntigravityDecoding() -> Bool {
         let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","remaining":{"remainingFraction":0.75},"resetTime":"2026-12-07T15:00:00Z"},{"bucketId":"gemini-weekly","remaining":{"remainingFraction":0.9}}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"claude-gpt-5h","remaining":{"case":"remainingFraction","value":0.4}},{"bucketId":"claude-gpt-weekly","window":"weekly","remainingFraction":0.6,"resetTime":"1796000000"},{"bucketId":"retired-weekly","disabled":true,"remainingFraction":0}]}]}}"#
         let status = #"{"userStatus":{"email":"a@example.com","planStatus":{"planInfo":{"planName":"Pro"}},"cascadeModelConfigData":{"clientModelConfigs":[{"label":"Gemini","quotaInfo":{"remainingFraction":0.8,"resetTime":"2026-12-07T15:00:00.5Z"}},{"label":"Claude","quotaInfo":{"remainingFraction":0.3}},{"label":"Lite","quotaInfo":{}}]}}}"#
-        let report = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"display_name":"Gemini Models","buckets":[{"bucket_id":"gemini-weekly","remaining":{"remaining_fraction":0.25},"reset_time":"1796000000"}]}]}}}"#
+        let report = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"display_name":"Gemini Models","buckets":[{"bucket_id":"gemini-weekly","remaining":{"remaining_fraction":0.25},"reset_time":"1796000000"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1796000000"}]}]}}}"#
         let cli = AntigravityUsageClient.decode(summary: Data(report.utf8), userStatus: nil)?.baseLimits
         let grouped = AntigravityUsageClient.decode(summary: Data(summary.utf8), userStatus: Data(status.utf8))
         let fallback = AntigravityUsageClient.decode(summary: nil, userStatus: Data(status.utf8))
@@ -234,7 +234,7 @@ enum SelfCheck {
         return near(fiveHour?.usedPercent, 60) && fiveHour?.windowMinutes == 300 && fiveHour?.resetAt == nil
             && near(weekly?.usedPercent, 40) && weekly?.windowMinutes == 10_080 && weekly?.resetAt == 1_796_000_000
             && grouped?.planType == "Pro"
-            && near(cli?.weekly?.usedPercent, 75) && cli?.weekly?.resetAt == 1_796_000_000 && cli?.fiveHour == nil
+            && near(cli?.weekly?.usedPercent, 75) && cli?.weekly?.resetAt == 1_796_000_000 && cli?.fiveHour?.resetAt == 1_796_000_000
             && near(fallback?.baseLimits.fiveHour?.usedPercent, 70) && fallback?.baseLimits.weekly == nil
             && AntigravityUsageClient.decode(summary: Data("[]".utf8), userStatus: nil) == nil
             && AntigravityUsageClient.decode(summary: Data("{}".utf8), userStatus: nil)?.hasAnyData == false
