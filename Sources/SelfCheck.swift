@@ -12,6 +12,7 @@ enum SelfCheck {
             ("Claude windows, ISO timestamps, null and malformed data", checkClaudeDecoding),
             ("Grok Bot weekly window, stored token formats and malformed data", checkGrokDecoding),
             ("Cursor monthly window, percent fallback and malformed data", checkCursorDecoding),
+            ("Antigravity quota summary, CLI report, model-quota fallback and server discovery", checkAntigravityDecoding),
             ("ring selection persists and allows all rings off", checkRingSelection),
             ("refreshes load only turned-on providers and respect the throttle", checkRefreshSchedule),
             ("side-by-side ring dimensions and unavailable fallback", checkRingLayout),
@@ -218,6 +219,32 @@ enum SelfCheck {
             && CursorUsageClient.decode(Data("[]".utf8)) == nil
     }
 
+    private static func checkAntigravityDecoding() -> Bool {
+        let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","remaining":{"remainingFraction":0.75},"resetTime":"2026-12-07T15:00:00Z"},{"bucketId":"gemini-weekly","remaining":{"remainingFraction":0.9}}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"claude-gpt-5h","remaining":{"case":"remainingFraction","value":0.4}},{"bucketId":"claude-gpt-weekly","window":"weekly","remainingFraction":0.6,"resetTime":"1796000000"},{"bucketId":"retired-weekly","disabled":true,"remainingFraction":0}]}]}}"#
+        let status = #"{"userStatus":{"email":"a@example.com","planStatus":{"planInfo":{"planName":"Pro"}},"cascadeModelConfigData":{"clientModelConfigs":[{"label":"Gemini","quotaInfo":{"remainingFraction":0.8,"resetTime":"2026-12-07T15:00:00.5Z"}},{"label":"Claude","quotaInfo":{"remainingFraction":0.3}},{"label":"Lite","quotaInfo":{}}]}}}"#
+        let report = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"display_name":"Gemini Models","buckets":[{"bucket_id":"gemini-weekly","remaining":{"remaining_fraction":0.25},"reset_time":"1796000000"}]}]}}}"#
+        let cli = AntigravityUsageClient.decode(summary: Data(report.utf8), userStatus: nil)?.baseLimits
+        let grouped = AntigravityUsageClient.decode(summary: Data(summary.utf8), userStatus: Data(status.utf8))
+        let fallback = AntigravityUsageClient.decode(summary: nil, userStatus: Data(status.utf8))
+        let server = AntigravityUsageClient.server(pid: 1, arguments: ["/Applications/Antigravity.app/Contents/Resources/bin/language_server_macos_arm", "--app_data_dir", "antigravity"],
+                                                   environment: ["ANTIGRAVITY_SERVER_CSRF_TOKEN": "env"])
+        let ide = AntigravityUsageClient.server(pid: 2, arguments: ["/x/extensions/antigravity/bin/language_server_macos", "--csrf_token", "argv"], environment: [:])
+        func near(_ value: Double?, _ expected: Double) -> Bool { value.map { abs($0 - expected) < 0.001 } ?? false }
+        let fiveHour = grouped?.baseLimits.fiveHour, weekly = grouped?.baseLimits.weekly
+        return near(fiveHour?.usedPercent, 60) && fiveHour?.windowMinutes == 300 && fiveHour?.resetAt == nil
+            && near(weekly?.usedPercent, 40) && weekly?.windowMinutes == 10_080 && weekly?.resetAt == 1_796_000_000
+            && grouped?.planType == "Pro"
+            && near(cli?.weekly?.usedPercent, 75) && cli?.weekly?.resetAt == 1_796_000_000 && cli?.fiveHour == nil
+            && near(fallback?.baseLimits.fiveHour?.usedPercent, 70) && fallback?.baseLimits.weekly == nil
+            && AntigravityUsageClient.decode(summary: Data("[]".utf8), userStatus: nil) == nil
+            && AntigravityUsageClient.decode(summary: Data("{}".utf8), userStatus: nil)?.hasAnyData == false
+            && server == AntigravityUsageClient.Server(pid: 1, csrfToken: "env", isIDE: false)
+            && ide == AntigravityUsageClient.Server(pid: 2, csrfToken: "argv", isIDE: true)
+            && AntigravityUsageClient.server(pid: 3, arguments: ["/Applications/Windsurf.app/language_server_macos", "--csrf_token", "x"], environment: [:]) == nil
+            && AntigravityUsageClient.server(pid: 4, arguments: ["/Applications/Antigravity.app/language_server_macos"], environment: [:]) == nil
+            && AntigravityUsageClient.isLanguageServerName("language_server_macos_arm") && !AntigravityUsageClient.isLanguageServerName("Antigravity")
+    }
+
     private static func checkRingSelection() -> Bool {
         let name = "uso-self-check-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: name) else { return false }
@@ -237,7 +264,8 @@ enum SelfCheck {
         guard RingSettings(defaults: defaults).enabled == [.codex, .claude] else { return false }
         defaults.removeObject(forKey: "knownUsageProviders")
         defaults.set(["claude"], forKey: "enabledUsageProviders")
-        return settings.enabled == [.claude, .grok, .cursor] && RingSettings(defaults: defaults).enabled == [.claude, .grok, .cursor]
+        return settings.enabled == [.claude, .grok, .cursor, .antigravity]
+            && RingSettings(defaults: defaults).enabled == [.claude, .grok, .cursor, .antigravity]
     }
 
     private static func checkRefreshSchedule() -> Bool {

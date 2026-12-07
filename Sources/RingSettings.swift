@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 
 enum UsageRing: String, CaseIterable {
-    case codex, claude, grok, cursor
+    case codex, claude, grok, cursor, antigravity
 
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum UsageRing: String, CaseIterable {
         case .claude: return "Claude"
         case .grok: return "Grok Bot"
         case .cursor: return "Cursor"
+        case .antigravity: return "Antigravity"
         }
     }
 
@@ -19,6 +20,7 @@ enum UsageRing: String, CaseIterable {
         switch self {
         case .codex: return "codex login"
         case .claude: return "claude auth login"
+        case .antigravity: return "agy"
         case .grok, .cursor: return nil
         }
     }
@@ -30,9 +32,10 @@ enum UsageRing: String, CaseIterable {
         case .claude: resource = ("ClaudeLogo", "svg")
         case .grok: resource = ("GrokBotLogo", "png")
         case .cursor: resource = ("CursorLogo", "png")
+        case .antigravity: resource = ("AntigravityLogo", "png")
         }
         let image = Bundle.main.url(forResource: resource.name, withExtension: resource.extension).flatMap(NSImage.init(contentsOf:))
-        image?.isTemplate = self == .grok || self == .cursor
+        image?.isTemplate = [.grok, .cursor, .antigravity].contains(self)
         return image
     }
 

@@ -1,9 +1,9 @@
 Uso
 
-A menu bar utility for viewing remaining Codex, Claude, Grok Bot, and Cursor
-subscription usage.
+A menu bar utility for viewing remaining Codex, Claude, Grok Bot, Cursor, and
+Antigravity subscription usage.
 Independent software; not affiliated with or endorsed by OpenAI, Anthropic,
-xAI, or Anysphere (Cursor).
+xAI, Anysphere (Cursor), or Google (Antigravity).
 
 REQUIREMENTS
 macOS 13 or newer, on Apple Silicon or Intel.
@@ -14,6 +14,9 @@ Grok Bot requires the Grok Bot desktop app to be signed in. macOS asks for
 Keychain access to "Grok Bot Safe Storage"; choose Always Allow so it does
 not ask again on each launch. If you deny it, click Refresh to be asked again.
 Cursor requires the Cursor app to be signed in.
+Antigravity requires the Antigravity app or IDE to be open and signed in, or
+the Antigravity CLI (brew install --cask antigravity-cli) signed in by running
+agy once. Otherwise Uso hides Antigravity.
 Uso reads Codex, Claude, Grok Bot, and Cursor credentials without modifying
 them. Claude Code, Grok Bot, and Cursor renew their own sign-ins.
 
