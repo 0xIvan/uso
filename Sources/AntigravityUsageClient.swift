@@ -306,7 +306,10 @@ final class AntigravityUsageClient {
                           cadence: cadence(labels))
         }
         func mostConstrained(_ cadence: Cadence, minutes: Double) -> LimitBucket? {
-            buckets.filter { $0.cadence == cadence }.min { $0.remaining < $1.remaining }.map {
+            // On a tie, prefer a bucket with a reset time: an unused group reports none.
+            buckets.filter { $0.cadence == cadence }.min {
+                $0.remaining != $1.remaining ? $0.remaining < $1.remaining : $0.resetAt != nil && $1.resetAt == nil
+            }.map {
                 LimitBucket(usedPercent: min(max((1 - $0.remaining) * 100, 0), 100), windowMinutes: minutes, resetAt: $0.resetAt)
             }
         }
@@ -354,11 +357,15 @@ final class AntigravityUsageClient {
         }
     }
 
+    /// Antigravity reports the Unix epoch as the reset time of a group that has not been used.
     private static func timestamp(_ value: String) -> TimeInterval? {
         let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: value) { return date.timeIntervalSince1970 }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value)?.timeIntervalSince1970 ?? Double(value)
+        var seconds = formatter.date(from: value)?.timeIntervalSince1970
+        if seconds == nil {
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            seconds = formatter.date(from: value)?.timeIntervalSince1970 ?? Double(value)
+        }
+        return seconds.flatMap { $0 > 0 ? $0 : nil }
     }
 
     private static func plan(_ status: [String: Any]) -> String? {
