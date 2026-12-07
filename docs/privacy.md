@@ -16,7 +16,7 @@ requests use an ephemeral session without a persistent response cache.
 No credentials or Codex history are bundled in the distributed app.
 
 OpenAI processes the authenticated usage request under its own policies.
-Uso is independent software, not affiliated with or endorsed by OpenAI, Anthropic, xAI, or Anysphere (Cursor).
+Uso is independent software, not affiliated with or endorsed by OpenAI, Anthropic, xAI, Anysphere (Cursor), or Google (Antigravity).
 
 For Claude, Uso reads the existing Claude Code OAuth access token
 from the `Claude Code-credentials` macOS Keychain entry, or from
@@ -49,6 +49,18 @@ that database read-only. It sends the token to
 read plan usage for the current billing cycle. It never renews the token or
 writes to Cursor's files; when the token has expired, open Cursor so it renews
 its own sign-in. Cursor processes these requests under its own policies.
+
+For Antigravity, Uso looks for the language server the running Antigravity
+app or IDE started under your user account and reads the local CSRF token
+from that process's launch arguments or its `ANTIGRAVITY_SERVER_CSRF_TOKEN`
+environment variable, keeping it only in memory. It sends the token only to
+that server on `127.0.0.1`, accepting its self-signed certificate for
+loopback only, to read quota and account plan. Uso never reads or renews
+Antigravity's Google sign-in and never writes to its files. When neither is
+open and the Antigravity CLI is installed, Uso runs
+`agy -p /usage --output-format json`, which uses the CLI's own sign-in and
+sends no prompt. Uso blocks it from opening a browser and stops it if it asks
+you to sign in. Antigravity contacts Google under its own policies.
 Providers turned off in Settings are not read: Uso does not open their
 credentials, ask for Keychain access, or send requests for them.
 Ring visibility choices are saved locally in UserDefaults.
@@ -58,6 +70,7 @@ are read from `~/.claude.json` to keep its baseline stable across token renewals
 when unavailable, a hash of the current access token scopes the baseline instead.
 Grok Bot and Cursor baselines are scoped by a hash of the account ID or the
 access token's `sub` claim, falling back to a hash of the token itself.
+Antigravity baselines are scoped by a hash of the account email it reports.
 The reading contains a hashed account identifier, plan, remaining allowance,
 Codex reset-credit IDs/count, and observation time, solely to detect changes
 without repeating alerts across launches. It is not used to display cached
@@ -68,7 +81,7 @@ When you choose Check for Updates…, Sparkle requests the signed update feed an
 if you choose to install, the update archive from GitHub's release asset service.
 Requests may follow GitHub's redirects to its asset CDN. GitHub receives normal
 network request information such as your IP address and Uso's version/User-Agent.
-Codex, Claude, Grok Bot, and Cursor credentials are never sent with update requests. Background
+Codex, Claude, Grok Bot, Cursor, and Antigravity credentials are never sent with update requests. Background
 update checks, unattended installation, and Sparkle system profiling are disabled.
 Sparkle stores downloaded update data temporarily and verifies the signed feed,
 archive signature, and application signature before installation.

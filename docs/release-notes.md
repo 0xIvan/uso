@@ -1,3 +1,5 @@
+Uso now shows Antigravity usage next to the other providers. Turn it on or off in Settings. Antigravity shows its weekly and 5-hour limits, using the most constrained of its Gemini and Claude/GPT allowances. Uso reads usage from the running Antigravity app or IDE. When neither is open, it asks the Antigravity CLI (`agy`) instead, so installing the CLI and signing in once with `agy` keeps Antigravity visible. The Antigravity IDE reports only 5-hour limits.
+
 Grok Bot and Cursor badges in the menu bar are now plain marks without an app-icon tile, matching Codex and Claude. They follow the menu bar's text color on light and dark menu bars. The Cursor badge now uses Cursor's current cube logo.
 
 Uso now shows Grok Bot and Cursor usage next to Codex and Claude. Turn each provider on or off in Settings. Grok Bot shows its weekly limit. Cursor shows its plan usage for the current billing cycle.
@@ -26,7 +28,7 @@ The usage menu now uses the freshest successful provider reading for its header,
 
 **One-time manual upgrade:** Uso now uses `com.ivan.uso`. In an older build, note whether Open at login is on, then turn it off. Quit Uso, download this release, and replace Uso in Applications. Restore Open at login if previously enabled, and allow notifications when macOS asks. Settings and reset-notification history migrate automatically; provider sign-ins are preserved. Future new-ID builds use a separate signed update feed, while old builds retain their final compatible update.
 
-Uso is a native macOS menu bar utility showing remaining Codex, Claude, Grok Bot, and Cursor subscription usage. Requires macOS 13 or newer; the download includes Apple Silicon and Intel binaries.
+Uso is a native macOS menu bar utility showing remaining Codex, Claude, Grok Bot, Cursor, and Antigravity subscription usage. Requires macOS 13 or newer; the download includes Apple Silicon and Intel binaries.
 
 - Turned-on providers refresh every five minutes, with a manual Refresh button.
 - Weekly or monthly usage appears on the outer ring and five-hour usage on the inner ring.
@@ -35,7 +37,7 @@ Uso is a native macOS menu bar utility showing remaining Codex, Claude, Grok Bot
 
 Download the DMG under Assets, drag Uso to Applications, eject the image, and open Uso. The app and DMG are Developer ID signed and notarized by Apple. Use Check for Updates… for future published updates; Sparkle downloads, installs, and relaunches Uso after you approve the update.
 
-Claude monitoring is experimental. Permission for this usage-only integration under Anthropic's subscription credential policy has not been established; Provider changes may interrupt support. Uso is independent software, not affiliated with or endorsed by OpenAI, Anthropic, xAI, or Anysphere (Cursor).
+Claude monitoring is experimental. Permission for this usage-only integration under Anthropic's subscription credential policy has not been established; Provider changes may interrupt support. Uso is independent software, not affiliated with or endorsed by OpenAI, Anthropic, xAI, Anysphere (Cursor), or Google (Antigravity).
 
 The compiled app is free to use; source rights are retained. Installation instructions, privacy information, and distribution terms are included in the DMG.
 

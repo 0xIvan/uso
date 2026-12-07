@@ -37,6 +37,7 @@ enum UsoMain {
             case .claude: results[provider] = ClaudeUsageClient().load()
             case .grok: results[provider] = GrokUsageClient().load()
             case .cursor: results[provider] = CursorUsageClient().load()
+            case .antigravity: results[provider] = AntigravityUsageClient().load()
             }
         }
         let presentations = results.mapValues(UsageSnapshotPolicy.resolve(result:))
