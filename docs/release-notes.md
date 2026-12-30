@@ -1,3 +1,15 @@
+The usage menu is now compact: each provider shows its icon, what is left, one pace label, and its reset time, separated by thin lines. Bars now shrink as you use your allowance, matching the rings and the percentages; they previously filled up. Refresh, Settings, and Quit are icons at the top. Settings uses the same design.
+
+Click a reset time to switch between the date and the time remaining, such as "Resets in 6d 20h". Uso remembers your choice.
+
+Use an available Codex reset from the menu: choose **Use reset…** and confirm. Uso uses the reset that expires first. The resets row now shows only the next expiry and is hidden when you have none.
+
+Choose when usage turns yellow and red under **Pace colors** in Settings. The defaults are now yellow from 5% to 10% ahead of pace and red above 10%; yellow previously started as soon as you were ahead, and red above 5%.
+
+Hovering over the menu bar icon no longer shows a tooltip, which could also appear after closing the menu.
+
+Providers now load at the same time, so one slow provider no longer holds up the others. Claude, Grok Bot, Cursor, and Antigravity no longer skip some five-minute refreshes, pace figures are current whenever you open the menu, and refreshes after waking wait for the network. A network failure no longer tells you to log in to Codex again.
+
 Uso now shows Antigravity usage next to the other providers. Turn it on or off in Settings. Antigravity shows its weekly and 5-hour limits, using the most constrained of its Gemini and Claude/GPT allowances. Uso reads usage from the running Antigravity app or IDE. When neither is open, it asks the Antigravity CLI (`agy`) instead, so installing the CLI and signing in once with `agy` keeps Antigravity visible. The Antigravity IDE reports only 5-hour limits.
 
 Grok Bot and Cursor badges in the menu bar are now plain marks without an app-icon tile, matching Codex and Claude. They follow the menu bar's text color on light and dark menu bars. The Cursor badge now uses Cursor's current cube logo.

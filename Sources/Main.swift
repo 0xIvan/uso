@@ -44,7 +44,7 @@ enum UsoMain {
         let rings = settings.visible(presentations)
         let limits = rings.map { $0.limits(in: presentations) }
         do {
-            let dimensions = try RingRenderer.writePreview(limits: limits, icons: rings.map(\.icon), to: path)
+            let dimensions = try RingRenderer.writePreview(limits: limits, icons: rings.map(\.icon), thresholds: settings.paceThresholds, to: path)
             print("Preview: \(path.path)")
             print("Dimensions: \(Int(dimensions.width))x\(Int(dimensions.height)) px (@2x)")
             for provider in UsageRing.allCases {
@@ -52,7 +52,7 @@ enum UsoMain {
                     print("\(provider.title): Turned off")
                     continue
                 }
-                print("\(provider.title): \(result.snapshot?.source.rawValue ?? result.issue?.title(for: provider) ?? "Unavailable")")
+                print("\(provider.title): \(result.issue?.title(for: provider) ?? "Live")")
             }
             return true
         } catch {

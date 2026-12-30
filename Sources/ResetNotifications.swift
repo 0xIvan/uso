@@ -21,7 +21,7 @@ final class UsageResetChecker {
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     func check(_ snapshot: UsageSnapshot, provider: UsageRing, notify: Bool) -> [UsageResetNotice] {
-        guard snapshot.source == .live, let accountIdentifier = snapshot.accountIdentifier else { return [] }
+        guard let accountIdentifier = snapshot.accountIdentifier else { return [] }
         let key = "\(provider.rawValue)ResetNotificationReading"
         let previous = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Reading.self, from: $0) }
         if let previous, previous.accountIdentifier == accountIdentifier, snapshot.updatedAt <= previous.updatedAt { return [] }

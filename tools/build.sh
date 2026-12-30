@@ -20,6 +20,7 @@ fi
 rm -rf "${APP_PATH}"
 mkdir -p "${MACOS_PATH}" "${RESOURCES_PATH}"
 
+COMPILE_PIDS=()
 for ARCH in arm64 x86_64; do
   xcrun swiftc \
     -parse-as-library -O \
@@ -28,8 +29,10 @@ for ARCH in arm64 x86_64; do
     -o "${BUILD_DIR}/Uso-${ARCH}" \
     -framework AppKit -framework Foundation \
     -F "${SPARKLE_DIR}" -framework Sparkle \
-    -Xlinker -rpath -Xlinker @executable_path/../Frameworks
+    -Xlinker -rpath -Xlinker @executable_path/../Frameworks &
+  COMPILE_PIDS+=("$!")
 done
+for PID in "${COMPILE_PIDS[@]}"; do wait "${PID}"; done
 xcrun lipo -create "${BUILD_DIR}/Uso-arm64" "${BUILD_DIR}/Uso-x86_64" -output "${EXECUTABLE_PATH}"
 
 cp "${ROOT_DIR}/Info.plist" "${CONTENTS_PATH}/Info.plist"

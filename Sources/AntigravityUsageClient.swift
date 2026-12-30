@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -10,7 +9,7 @@ final class AntigravityUsageClient {
     }
 
     private static let service = "/exa.language_server_pb.LanguageServerService/"
-    private let session = URLSession(configuration: .ephemeral, delegate: LoopbackTrust(), delegateQueue: nil)
+    private let transport = HTTPTransport(timeout: 5, delegate: LoopbackTrust())
 
     private let cliPath: String?
 
@@ -35,9 +34,7 @@ final class AntigravityUsageClient {
                 let summary = send("RetrieveUserQuotaSummary", body: #"{"forceRefresh":true}"#, port: port, token: server.csrfToken)
                 let summaryData = summary.status.map { (200..<300).contains($0) } == true ? summary.data : nil
                 guard var snapshot = Self.decode(summary: summaryData, userStatus: userStatus) else { continue }
-                snapshot.accountIdentifier = Self.email(in: userStatus).map {
-                    SHA256.hash(data: Data($0.lowercased().utf8)).map { String(format: "%02x", $0) }.joined()
-                }
+                snapshot.accountIdentifier = Self.email(in: userStatus).map { AccountIdentifier.hash($0.lowercased()) }
                 return UsageLoadResult(snapshot: snapshot, issue: snapshot.hasAnyData ? nil : .noData)
             }
         }
@@ -46,30 +43,14 @@ final class AntigravityUsageClient {
 
     private static let metadataBody = #"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","ideVersion":"unknown","locale":"en"}}"#
 
-    private func send(_ method: String, body: String, port: Int, token: String) -> (status: Int?, data: Data?) {
-        var request = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(Self.service)\(method)")!, timeoutInterval: 5)
+    private func send(_ method: String, body: String, port: Int, token: String) -> HTTPResult {
+        var request = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(Self.service)\(method)")!)
         request.httpMethod = "POST"
         request.httpBody = Data(body.utf8)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
         request.setValue(token, forHTTPHeaderField: "X-Codeium-Csrf-Token")
-        final class ResponseBox: @unchecked Sendable {
-            var data: Data?
-            var response: URLResponse?
-        }
-        let box = ResponseBox()
-        let semaphore = DispatchSemaphore(value: 0)
-        let task = session.dataTask(with: request) { data, response, _ in
-            box.data = data
-            box.response = response
-            semaphore.signal()
-        }
-        task.resume()
-        guard semaphore.wait(timeout: .now() + 6) == .success else {
-            task.cancel()
-            return (nil, nil)
-        }
-        return ((box.response as? HTTPURLResponse)?.statusCode, box.data)
+        return transport.send(request)
     }
 
     // MARK: - Local language server discovery
@@ -283,7 +264,7 @@ final class AntigravityUsageClient {
             limits.fiveHour = modelQuotaLimit(status)
         }
         return UsageSnapshot(planType: status.flatMap(plan), baseLimits: limits,
-                             additionalLimits: [], updatedAt: Date(), source: .live)
+                             additionalLimits: [], updatedAt: Date())
     }
 
     private struct Bucket {
@@ -359,13 +340,7 @@ final class AntigravityUsageClient {
 
     /// Antigravity reports the Unix epoch as the reset time of a group that has not been used.
     private static func timestamp(_ value: String) -> TimeInterval? {
-        let formatter = ISO8601DateFormatter()
-        var seconds = formatter.date(from: value)?.timeIntervalSince1970
-        if seconds == nil {
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            seconds = formatter.date(from: value)?.timeIntervalSince1970 ?? Double(value)
-        }
-        return seconds.flatMap { $0 > 0 ? $0 : nil }
+        (ISO8601.date(from: value)?.timeIntervalSince1970 ?? Double(value)).flatMap { $0 > 0 ? $0 : nil }
     }
 
     private static func plan(_ status: [String: Any]) -> String? {

@@ -13,7 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let resetNotifications = ResetNotifications()
     private lazy var settingsController = SettingsWindowController(settings: settings)
     private var lastRefresh: [UsageRing: Date] = [:]
-    private let workerQueue = DispatchQueue(label: "com.ivan.uso.refresh", qos: .utility)
+    // One serial queue per provider: a slow sign-in renewal or Keychain prompt must not delay the others.
+    private let workerQueues = Dictionary(uniqueKeysWithValues: UsageRing.allCases.map {
+        ($0, DispatchQueue(label: "com.ivan.uso.refresh.\($0.rawValue)", qos: .utility))
+    })
+    private var isMenuOpen = false
+    private var isUsingReset = false
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let menuItem = NSMenuItem()
@@ -56,9 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refresh(.wake)
         }
         refresh(.scheduled)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: RefreshTrigger.interval, repeats: true) { [weak self] _ in
             self?.refresh(.scheduled)
         }
+        refreshTimer?.tolerance = 30
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -78,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             application.applicationIconImage = image
-            self?.menuController.appearanceDidChange()
+            if self?.isMenuOpen == true { self?.updateMenu() }
         }
     }
 
@@ -88,12 +94,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         button.image = RingRenderer.statusImage(limits: [])
         button.imagePosition = .imageOnly
-        button.toolTip = "Uso usage is loading…"
+        button.setAccessibilityLabel("Uso usage")
         statusItem.isVisible = true
     }
 
     private func configureMenu() {
         menu.autoenablesItems = false
+        menu.delegate = self
         menuItem.isEnabled = true
         menuItem.view = menuController.view
         menu.addItem(menuItem)
@@ -107,6 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.menu.cancelTracking()
             self.settingsController.present()
         }
+        menuController.onUseReset = { [weak self] in
+            guard let self else { return }
+            self.menu.cancelTracking()
+            DispatchQueue.main.async { self.confirmReset() }
+        }
+        menuController.onToggleResetStyle = { [weak self] in
+            guard let self else { return }
+            self.settings.showsRelativeResets.toggle()
+            self.updateMenu()
+        }
         settingsController.onChange = { [weak self] in self?.settingsDidChange() }
         settingsController.onCheckForUpdates = { [weak self] in
             guard let self, self.updaterController.updater.canCheckForUpdates else { return }
@@ -115,7 +132,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuController.onQuit = {
             NSApp.terminate(nil)
         }
-        menuController.update(presentations, enabled: settings.enabled)
     }
 
     private func settingsDidChange() {
@@ -134,10 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         updateInterface()
 
-        workerQueue.async { [weak self] in
-            for provider in due {
-                guard let self else { return }
-                guard self.settings.enabled.contains(provider) else { continue }
+        for provider in due {
+            workerQueues[provider]?.async { [weak self] in
+                guard let self, self.settings.enabled.contains(provider) else { return }
                 let result = self.load(provider, trigger: trigger)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.settings.enabled.contains(provider) else { return }
@@ -162,36 +177,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         precondition(Thread.isMainThread)
         resetNotifications.synchronize(settings: settings, presentations: presentations)
         let rings = settings.visible(presentations)
-        let image = RingRenderer.statusImage(limits: rings.map { $0.limits(in: presentations) }, icons: rings.map(\.icon))
+        let image = RingRenderer.statusImage(limits: rings.map { $0.limits(in: presentations) }, icons: rings.map(\.icon),
+                                             thresholds: settings.paceThresholds)
         statusItem.length = image.size.width
         statusItem.button?.image = image
-        statusItem.button?.toolTip = tooltipText()
-        statusItem.button?.setAccessibilityLabel("Uso usage")
-        menuController.update(presentations, enabled: settings.enabled)
+        statusItem.button?.setAccessibilityValue(accessibilitySummary(rings))
+        if isMenuOpen { updateMenu() }
     }
 
-    private func tooltipText() -> String {
-        var lines = ["Uso"]
-        for ring in settings.visible(presentations) {
+    private func updateMenu() {
+        menuController.update(presentations, enabled: settings.enabled, thresholds: settings.paceThresholds,
+                              showsRelativeResets: settings.showsRelativeResets)
+    }
+
+    private func accessibilitySummary(_ rings: [UsageRing]) -> String {
+        rings.flatMap { ring in
             let limits = ring.limits(in: presentations)
-            for (role, bucket) in [(BaseLimitRole.fiveHour, limits.fiveHour), (.weekly, limits.weekly)] {
-                guard let bucket else { continue }
-                let detail: String
-                if bucket.remainingPercent <= 0 {
-                    detail = UsageFormatting.limitReached(bucket)
-                } else {
-                    let pace = ring.hasUnstartedWindow(bucket) ? "Window not started" : UsagePaceCalculator.calculate(bucket: bucket).flatMap(UsageFormatting.paceStatus)
-                    detail = "\(UsageFormatting.percent(bucket.remainingPercent)) remaining" + (pace.map { " · \($0)" } ?? "")
-                }
-                lines.append("\(ring.title) \(role.title(for: bucket)): \(detail)")
+            return [(BaseLimitRole.fiveHour, limits.fiveHour), (.weekly, limits.weekly)].compactMap { role, bucket in
+                bucket.map { "\(ring.title) \(role.title(for: $0)) \(UsageFormatting.percent($0.remainingPercent)) remaining" }
+            }
+        }.joined(separator: ", ")
+    }
+
+    // MARK: - Codex resets
+
+    private func confirmReset() {
+        guard !isUsingReset, let snapshot = presentations[.codex]?.snapshot,
+              snapshot.availableResetCount ?? 0 > 0 else { return }
+        isUsingReset = true
+        let reset = snapshot.availableResets?.first
+        var details = ["This refills your Codex limits now and can’t be undone."]
+        let limits = snapshot.baseLimits
+        let remaining = [(BaseLimitRole.fiveHour, limits.fiveHour), (.weekly, limits.weekly)].compactMap { role, bucket in
+            bucket.map { "\(role.title(for: $0)) \(UsageFormatting.percent($0.remainingPercent))" }
+        }
+        if !remaining.isEmpty { details.append("Remaining: \(remaining.joined(separator: ", ")).") }
+        if let expiry = reset?.expiresAt { details.append("This reset expires \(expiry.formatted(date: .abbreviated, time: .shortened)).") }
+        guard ask("Use a Codex reset?", details.joined(separator: "\n"), action: "Use Reset") else {
+            isUsingReset = false
+            return
+        }
+        redeem(ResetRedemption(creditID: reset?.id, accountIdentifier: snapshot.accountIdentifier))
+    }
+
+    private func redeem(_ redemption: ResetRedemption) {
+        presentations[.codex]?.isRefreshing = true
+        updateInterface()
+        workerQueues[.codex]?.async { [weak self] in
+            guard let outcome = self?.client.redeem(redemption) else { return }
+            DispatchQueue.main.async { self?.finishReset(redemption, outcome: outcome) }
+        }
+    }
+
+    private func finishReset(_ redemption: ResetRedemption, outcome: ResetOutcome) {
+        presentations[.codex]?.isRefreshing = false
+        switch outcome {
+        case .used:
+            break
+        case .nothingToReset:
+            ask("Your Codex usage doesn’t need a reset", "Nothing was used. Your reset is still available.")
+        case .noCredit:
+            ask("That Codex reset is no longer available", "Uso will refresh your available resets.")
+        case .unconfirmed:
+            if ask("Couldn’t confirm the Codex reset", "Trying again won’t use a second reset.", action: "Try Again") {
+                redeem(redemption)
+                return
             }
         }
-
-        for provider in UsageRing.allCases {
-            guard let value = presentations[provider], value.hasSignIn else { continue }
-            if let issue = value.issue { lines.append("\(provider.title): \(issue.title(for: provider))") }
-            if let snapshot = value.snapshot { lines.append("\(provider.title): \(snapshot.source.rawValue) · Updated \(UsageFormatting.updated(snapshot.updatedAt))") }
-        }
-        return lines.joined(separator: "\n")
+        isUsingReset = false
+        refresh(.resetUsed)
     }
+
+    @discardableResult
+    private func ask(_ title: String, _ detail: String, action: String? = nil) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: action ?? "OK")
+        if action != nil { alert.addButton(withTitle: "Cancel") }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    // Building the menu on demand keeps closed refreshes cheap and its pace figures current.
+    func menuNeedsUpdate(_ menu: NSMenu) { updateMenu() }
+
+    func menuWillOpen(_ menu: NSMenu) { isMenuOpen = true }
+
+    func menuDidClose(_ menu: NSMenu) { isMenuOpen = false }
 }

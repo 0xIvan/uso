@@ -28,7 +28,7 @@ enum SelfCheck {
             ("live decoding variants and additional list", checkLiveDecoding),
             ("available resets distinguish banked, zero, and unknown", checkAvailableResets),
             ("reset expiry dates exclude history and sort soonest first", checkResetExpiries),
-            ("cached event and additional dictionary decoding", checkCachedDecoding),
+            ("using a reset sends one retry-safe request for the confirmed account", checkResetRedemption),
             ("reset timestamp seconds and milliseconds", checkResetTimestamps),
             ("generic usage pace calculation", checkUsagePaceCalculation),
             ("pace color thresholds", checkPaceColorThresholds),
@@ -63,7 +63,7 @@ enum SelfCheck {
         let settings = RingSettings(defaults: defaults)
         let absent = UsagePresentation(snapshot: nil, issue: .notSignedIn, isRefreshing: false)
         let unavailable = UsagePresentation(snapshot: nil, issue: .unavailable, isRefreshing: false)
-        let signedOutCache = UsagePresentation(snapshot: snapshot(source: .cached, usedPercent: 20), issue: .notSignedIn, isRefreshing: false)
+        let signedOutCache = UsagePresentation(snapshot: snapshot(usedPercent: 20), issue: .notSignedIn, isRefreshing: false)
         guard settings.visible([.codex: absent, .claude: absent, .grok: absent]).isEmpty,
               settings.visible([.codex: .loading, .claude: .loading, .grok: .loading]).isEmpty,
               settings.visible([.codex: signedOutCache, .claude: unavailable]) == [.claude],
@@ -76,7 +76,7 @@ enum SelfCheck {
     private static func checkClaudeIdleWindow() -> Bool {
         _ = NSApplication.shared
         let absent = UsagePresentation(snapshot: nil, issue: .notSignedIn, isRefreshing: false)
-        var idle = snapshot(source: .live, usedPercent: 0)
+        var idle = snapshot(usedPercent: 0)
         idle.baseLimits = BaseLimits(fiveHour: LimitBucket(usedPercent: 0, windowMinutes: 300, resetAt: nil))
         let controller = MenuContentViewController()
         _ = controller.view
@@ -86,7 +86,7 @@ enum SelfCheck {
         controller.update([.codex: absent, .claude: UsagePresentation(snapshot: idle, issue: nil, isRefreshing: false), .grok: absent], enabled: UsageRing.allCases)
         let idleLabels = labels(in: controller.view)
         guard idleLabels.contains("Window not started"), !idleLabels.contains("Reset time unavailable"),
-              !idleLabels.contains("CODEX"), idleLabels.contains("CLAUDE"),
+              !idleLabels.contains("Codex"), idleLabels.contains("Claude"),
               !idleLabels.contains("Live"), !idleLabels.contains("Unavailable") else { return false }
         idle.baseLimits.fiveHour?.usedPercent = 10
         controller.update([.codex: absent, .claude: UsagePresentation(snapshot: idle, issue: nil, isRefreshing: false), .grok: absent], enabled: UsageRing.allCases)
@@ -281,6 +281,8 @@ enum SelfCheck {
             && due(.scheduled, [.claude, .grok], lastRefresh: [:]) == [.claude, .grok]
             && due(.menu, [.claude, .grok]) == [.grok]
             && due(.settingsChanged, UsageRing.allCases) == [.cursor]
+            && due(.resetUsed, [.codex, .claude, .grok]) == [.codex]
+            && due(.scheduled, [.claude, .grok], lastRefresh: [.claude: now - 299.9, .grok: now - 299.9]) == [.claude, .grok]
             && due(.wake, []).isEmpty
             && RefreshTrigger.menu.retriesDeclinedKeychain
             && !RefreshTrigger.wake.retriesDeclinedKeychain && !RefreshTrigger.scheduled.retriesDeclinedKeychain
@@ -290,7 +292,7 @@ enum SelfCheck {
         RingRenderer.statusImage(limits: []).size.width == 22
             && RingRenderer.statusImage(limits: [BaseLimits()]).size.width == 22
             && RingRenderer.statusImage(limits: [BaseLimits(), BaseLimits()]).size.width == 46
-            && PacePalette.color(for: LimitBucket(usedPercent: 20, windowMinutes: nil, resetAt: nil)) == NSColor.secondaryLabelColor
+            && PacePalette.color(for: LimitBucket(usedPercent: 20, windowMinutes: nil, resetAt: nil), thresholds: .standard) == NSColor.secondaryLabelColor
     }
 
     private static func checkAccountSelection() -> Bool {
@@ -299,10 +301,9 @@ enum SelfCheck {
               credentials.accountID == "selected-account" else {
             return false
         }
-        return ["usage", "rate-limit-reset-credits"].allSatisfy { path in
-            let url = URL(string: "https://chatgpt.com/backend-api/wham/\(path)")!
+        return zip([UsageClient.usageURL, UsageClient.resetCreditsURL], ["usage", "rate-limit-reset-credits"]).allSatisfy { url, path in
             let request = UsageClient.request(to: url, credentials: credentials)
-            return request.url == url
+            return request.url?.absoluteString == "https://chatgpt.com/backend-api/wham/\(path)"
                 && request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token"
                 && request.value(forHTTPHeaderField: "ChatGPT-Account-Id") == "selected-account"
         }
@@ -404,19 +405,6 @@ enum SelfCheck {
             ]
     }
 
-    private static func checkCachedDecoding() -> Bool {
-        let body = #"prefix {"type":"codex.rate_limits","plan_type":"team","rate_limits":{"primary":{"used_percent":18,"window_minutes":300},"secondary_window":{"used_percent":28,"limit_window_seconds":604800}},"additional_rate_limits":{"Review model":{"primary_window":{"used_percent":38,"window_minutes":60}}}} suffix"#
-        guard let snapshot = UsageDecoder.cachedSnapshot(fromLogBody: body) else {
-            return false
-        }
-        return snapshot.source == .cached
-            && snapshot.availableResetCount == nil
-            && snapshot.baseLimits.fiveHour?.usedPercent == 18
-            && snapshot.baseLimits.weekly?.usedPercent == 28
-            && snapshot.additionalLimits.first?.name == "Review model"
-            && snapshot.additionalLimits.first?.bucket.usedPercent == 38
-    }
-
     private static func checkAvailableResets() -> Bool {
         let banked = #"{"rate_limit_reset_credits":{"available_count":2,"applicable_available_count":0}}"#.data(using: .utf8)!
         let zero = #"{"rate_limit_reset_credits":{"available_count":0}}"#.data(using: .utf8)!
@@ -425,6 +413,7 @@ enum SelfCheck {
         return UsageDecoder.liveSnapshot(from: banked)?.availableResetCount == 2
             && UsageDecoder.liveSnapshot(from: banked)?.hasAnyData == true
             && UsageDecoder.liveSnapshot(from: zero)?.availableResetCount == 0
+            && UsageDecoder.liveSnapshot(from: zero)?.hasAnyData == false
             && UsageDecoder.liveSnapshot(from: missing)?.availableResetCount == nil
             && UsageDecoder.liveSnapshot(from: negative)?.availableResetCount == nil
     }
@@ -492,11 +481,51 @@ enum SelfCheck {
     }
 
     private static func checkPaceColorThresholds() -> Bool {
-        PacePalette.band(for: UsagePace(usedPercent: 20, expectedUsedPercent: 30)) == .healthy
-            && PacePalette.band(for: UsagePace(usedPercent: 30.5, expectedUsedPercent: 30)) == .healthy
-            && PacePalette.band(for: UsagePace(usedPercent: 31, expectedUsedPercent: 30)) == .warning
-            && PacePalette.band(for: UsagePace(usedPercent: 35, expectedUsedPercent: 30)) == .warning
-            && PacePalette.band(for: UsagePace(usedPercent: 35.1, expectedUsedPercent: 30)) == .critical
+        let name = "uso-threshold-check-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: name) else { return false }
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = RingSettings(defaults: defaults)
+        func bands(_ thresholds: PaceThresholds) -> [UsagePaceBand] {
+            [20, 30.5, 31, 35, 40, 40.1].map { thresholds.band(for: UsagePace(usedPercent: $0, expectedUsedPercent: 30)) }
+        }
+        guard bands(settings.paceThresholds) == [.healthy, .healthy, .healthy, .healthy, .warning, .critical] else { return false }
+        settings.paceThresholds = PaceThresholds(warning: 2, critical: 5)
+        guard bands(RingSettings(defaults: defaults).paceThresholds) == [.healthy, .healthy, .healthy, .warning, .critical, .critical] else { return false }
+        settings.paceThresholds = PaceThresholds(warning: 0, critical: 0)
+        return bands(settings.paceThresholds) == [.healthy, .healthy, .critical, .critical, .critical, .critical]
+    }
+
+    /// Using a reset spends something the user cannot get back, so its request and account guard are pinned here.
+    private static func checkResetRedemption() -> Bool {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("uso-reset-check-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        guard (try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)) != nil,
+              (try? Data(#"{"tokens":{"access_token":"test-token","account_id":"selected-account"}}"#.utf8)
+                .write(to: home.appendingPathComponent("auth.json"))) != nil else { return false }
+        var requests: [URLRequest] = []
+        var reply: HTTPResult = (200, Data(#"{"code":"reset","windows_reset":2}"#.utf8))
+        let client = UsageClient(codexHome: home) { requests.append($0); return reply }
+        let redemption = ResetRedemption(creditID: "credit-1", accountIdentifier: AccountIdentifier.hash("selected-account"))
+        guard client.redeem(ResetRedemption(creditID: "credit-1", accountIdentifier: AccountIdentifier.hash("other"))) == .noCredit,
+              requests.isEmpty, client.redeem(redemption) == .used else { return false }
+        for (response, outcome) in [
+            ((200, Data(#"{"code":"already_redeemed"}"#.utf8)), ResetOutcome.used),
+            ((200, Data(#"{"code":"nothing_to_reset"}"#.utf8)), .nothingToReset),
+            ((200, Data(#"{"code":"no_credit"}"#.utf8)), .noCredit),
+            ((200, Data(#"{"code":"new_code"}"#.utf8)), .unconfirmed),
+            ((500, Data()), .unconfirmed),
+            ((nil, nil), .unconfirmed),
+        ] as [(HTTPResult, ResetOutcome)] {
+            reply = response
+            guard client.redeem(redemption) == outcome else { return false }
+        }
+        return requests.allSatisfy { request in
+            let body = request.httpBody.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+            return request.httpMethod == "POST"
+                && request.url?.absoluteString == "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+                && request.value(forHTTPHeaderField: "ChatGPT-Account-Id") == "selected-account"
+                && body == ["redeem_request_id": redemption.requestID, "credit_id": "credit-1"]
+        }
     }
 
     private static func checkMenuLimitFilter() -> Bool {
@@ -509,9 +538,9 @@ enum SelfCheck {
     }
 
     private static func checkSemanticRingRoles() -> Bool {
-        var codex = snapshot(source: .live, usedPercent: 25)
+        var codex = snapshot(usedPercent: 25)
         codex.baseLimits.fiveHour = LimitBucket(usedPercent: 10, windowMinutes: 300, resetAt: nil)
-        var claude = snapshot(source: .live, usedPercent: 55)
+        var claude = snapshot(usedPercent: 55)
         claude.baseLimits.fiveHour = LimitBucket(usedPercent: 40, windowMinutes: 300, resetAt: nil)
         let first = UsagePresentation(snapshot: codex, issue: nil, isRefreshing: false)
         let second = UsagePresentation(snapshot: claude, issue: nil, isRefreshing: false)
@@ -528,13 +557,12 @@ enum SelfCheck {
         func labels(in view: NSView) -> [String] {
             (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap { labels(in: $0) }
         }
-        let live = UsageSnapshotPolicy.resolve(result: UsageLoadResult(snapshot: snapshot(source: .live, usedPercent: 20), issue: nil))
+        let live = UsageSnapshotPolicy.resolve(result: UsageLoadResult(snapshot: snapshot(usedPercent: 20), issue: nil))
         controller.update([.codex: live, .claude: live, .grok: live], enabled: UsageRing.allCases)
         let failures: [UsageLoadResult] = [
             UsageLoadResult(snapshot: nil, issue: .unavailable),
             UsageLoadResult(snapshot: nil, issue: .signInExpired),
             UsageLoadResult(snapshot: nil, issue: .rateLimited),
-            UsageLoadResult(snapshot: snapshot(source: .cached, usedPercent: 80), issue: .offlineCached),
         ]
         for failure in failures {
             let presentation = UsageSnapshotPolicy.resolve(result: failure)
@@ -542,8 +570,8 @@ enum SelfCheck {
             controller.update([.codex: presentation, .claude: presentation, .grok: presentation], enabled: UsageRing.allCases)
             let text = labels(in: controller.view)
             let needsLogin = failure.issue == .signInExpired
-            guard text.filter({ $0 == "Log in again" }).count == (needsLogin ? 3 : 1),
-                  text.contains("Could not fetch Codex usage. Sign in to Codex, then refresh."),
+            guard text.filter({ $0 == "Log in again" }).count == (needsLogin ? 3 : 0),
+                  text.contains("Could not fetch Codex usage. Sign in to Codex, then refresh.") == needsLogin,
                   text.contains(needsLogin ? "Could not fetch Claude usage. Open Claude Code to renew its sign-in, then refresh." : "Usage temporarily unavailable"),
                   !needsLogin || text.contains("Could not fetch Grok Bot usage. Open Grok Bot to renew its sign-in, then refresh."),
                   !text.contains(where: { $0.contains("%") || $0.contains("Updated ") }) else { return false }
@@ -556,7 +584,7 @@ enum SelfCheck {
     }
 
     private static func checkLiveSnapshotReplacement() -> Bool {
-        var current = snapshot(source: .live, usedPercent: 15)
+        var current = snapshot(usedPercent: 15)
         current.availableResetCount = 0
         let presentation = UsageSnapshotPolicy.resolve(
             result: UsageLoadResult(snapshot: current, issue: nil)
@@ -564,7 +592,7 @@ enum SelfCheck {
         return presentation.snapshot == current && presentation.issue == nil
     }
 
-    private static func snapshot(source: UsageSource, usedPercent: Double) -> UsageSnapshot {
+    private static func snapshot(usedPercent: Double) -> UsageSnapshot {
         UsageSnapshot(
             planType: nil,
             baseLimits: BaseLimits(
@@ -576,8 +604,7 @@ enum SelfCheck {
                 )
             ),
             additionalLimits: [],
-            updatedAt: Date(timeIntervalSince1970: usedPercent),
-            source: source
+            updatedAt: Date(timeIntervalSince1970: usedPercent)
         )
     }
 }

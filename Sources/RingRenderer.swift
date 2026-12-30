@@ -1,7 +1,7 @@
 import AppKit
 
 enum RingRenderer {
-    static func statusImage(limits: [BaseLimits], icons: [NSImage?]? = nil) -> NSImage {
+    static func statusImage(limits: [BaseLimits], icons: [NSImage?]? = nil, thresholds: PaceThresholds = .standard) -> NSImage {
         let size = CGSize(width: max(22, CGFloat(limits.count) * 24 - 2), height: 22)
         let image = NSImage(size: size, flipped: false) { _ in
             if limits.isEmpty {
@@ -10,7 +10,7 @@ enum RingRenderer {
             }
             for (index, providerLimits) in limits.enumerated() {
                 let bounds = CGRect(x: CGFloat(index) * 24, y: 0, width: 22, height: 22)
-                drawPair(limits: providerLimits, in: bounds)
+                drawPair(limits: providerLimits, thresholds: thresholds, in: bounds)
                 if let icons, icons.indices.contains(index), let icon = icons[index] {
                     drawBadge(icon, in: CGRect(x: bounds.maxX - 10, y: bounds.minY, width: 10, height: 10))
                 }
@@ -35,7 +35,7 @@ enum RingRenderer {
         tinted.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
     }
 
-    private static func drawPair(limits: BaseLimits, in bounds: CGRect) {
+    private static func drawPair(limits: BaseLimits, thresholds: PaceThresholds, in bounds: CGRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let scale = min(bounds.width, bounds.height) / 22
@@ -50,7 +50,8 @@ enum RingRenderer {
             let trackColor = NSColor.secondaryLabelColor.withAlphaComponent(0.25)
             context.setStrokeColor(trackColor.cgColor)
             context.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-            drawArc(bucket: bucket, center: center, radius: radius, lineWidth: 2.5 * scale, context: context)
+            drawArc(bucket: bucket, color: PacePalette.color(for: bucket, thresholds: thresholds),
+                    center: center, radius: radius, lineWidth: 2.5 * scale, context: context)
         }
         context.restoreGState()
     }
@@ -74,8 +75,8 @@ enum RingRenderer {
         context.restoreGState()
     }
 
-    static func writePreview(limits: [BaseLimits], icons: [NSImage?]? = nil, to path: URL) throws -> CGSize {
-        let image = statusImage(limits: limits, icons: icons)
+    static func writePreview(limits: [BaseLimits], icons: [NSImage?]? = nil, thresholds: PaceThresholds = .standard, to path: URL) throws -> CGSize {
+        let image = statusImage(limits: limits, icons: icons, thresholds: thresholds)
         let pixelWidth = Int(image.size.width * 2)
         let pixelHeight = 44
         guard let bitmap = NSBitmapImageRep(
@@ -113,6 +114,7 @@ enum RingRenderer {
 
     private static func drawArc(
         bucket: LimitBucket,
+        color: NSColor,
         center: CGPoint,
         radius: CGFloat,
         lineWidth: CGFloat,
@@ -127,7 +129,6 @@ enum RingRenderer {
         context.saveGState()
         context.setLineCap(.round)
         context.setLineWidth(lineWidth)
-        let color = PacePalette.color(for: bucket)
         context.setStrokeColor(color.cgColor)
         context.addArc(
             center: center,

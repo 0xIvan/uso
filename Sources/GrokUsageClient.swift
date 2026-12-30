@@ -1,11 +1,9 @@
 import CommonCrypto
-import CryptoKit
 import Foundation
 
 final class GrokUsageClient {
-    private let session = URLSession(configuration: .ephemeral)
     private let secretsFile: URL
-    private let transport: ((URLRequest) -> (status: Int?, data: Data?))?
+    private let transport: (URLRequest) -> HTTPResult
 
     private enum SafeStorageKey {
         case unknown, cached(Data), declined
@@ -16,7 +14,7 @@ final class GrokUsageClient {
 
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Grok Bot"),
-         transport: ((URLRequest) -> (status: Int?, data: Data?))? = nil) {
+         transport: @escaping (URLRequest) -> HTTPResult = HTTPTransport().send) {
         secretsFile = directory.appendingPathComponent("sand-secrets.json")
         self.transport = transport
     }
@@ -31,13 +29,12 @@ final class GrokUsageClient {
             }
             let token = try stored.encrypted ? decrypt(stored.value, retryingDeclinedKeychain: retryingDeclinedKeychain) : stored.value
             if let expiry = Self.expiry(of: token), expiry <= Date() { throw UsageIssue.signInExpired }
-            let response = send(Self.request(token: token))
+            let response = transport(Self.request(token: token))
             guard let status = response.status else { throw UsageIssue.unavailable }
             guard (200..<300).contains(status), let body = response.data, var snapshot = Self.decode(body) else {
-                throw ClaudeUsageClient.issue(for: status)
+                throw UsageIssue(httpStatus: status)
             }
-            snapshot.accountIdentifier = SHA256.hash(data: Data((stored.account ?? Self.subject(of: token) ?? token).utf8))
-                .map { String(format: "%02x", $0) }.joined()
+            snapshot.accountIdentifier = AccountIdentifier.hash(stored.account ?? Self.subject(of: token) ?? token)
             return UsageLoadResult(snapshot: snapshot, issue: snapshot.hasAnyData ? nil : .noData)
         } catch {
             return UsageLoadResult(snapshot: nil, issue: error as? UsageIssue ?? .unavailable)
@@ -162,39 +159,10 @@ final class GrokUsageClient {
         return request
     }
 
-    private func send(_ original: URLRequest) -> (status: Int?, data: Data?) {
-        if let transport { return transport(original) }
-        var request = original
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-        request.setValue("Uso/\(version)", forHTTPHeaderField: "User-Agent")
-        final class ResponseBox: @unchecked Sendable {
-            var data: Data?
-            var response: URLResponse?
-        }
-        let box = ResponseBox()
-        let semaphore = DispatchSemaphore(value: 0)
-        let task = session.dataTask(with: request) { data, response, _ in
-            box.data = data
-            box.response = response
-            semaphore.signal()
-        }
-        task.resume()
-        guard semaphore.wait(timeout: .now() + 16) == .success else {
-            task.cancel()
-            return (nil, nil)
-        }
-        return ((box.response as? HTTPURLResponse)?.statusCode, box.data)
-    }
-
     static func decode(_ data: Data) -> UsageSnapshot? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         func date(_ key: String) -> Date? {
-            guard let text = object[key] as? String else { return nil }
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+            (object[key] as? String).flatMap(ISO8601.date(from:))
         }
         var weekly: LimitBucket?
         if object["usesPooledEnterpriseAllowance"] as? Bool != true,
@@ -209,6 +177,6 @@ final class GrokUsageClient {
         }
         let plan = (object["grokPlanLabel"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return UsageSnapshot(planType: plan, baseLimits: BaseLimits(weekly: weekly),
-                             additionalLimits: [], updatedAt: Date(), source: .live)
+                             additionalLimits: [], updatedAt: Date())
     }
 }

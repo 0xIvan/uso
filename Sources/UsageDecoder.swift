@@ -35,13 +35,6 @@ enum UsageDecoder {
         var expires_at: String?
     }
 
-    private struct EventPayload: Decodable {
-        var type: String
-        var plan_type: String?
-        var rate_limits: RatePayload?
-        var additional_rate_limits: [String: RatePayload]?
-    }
-
     private struct AdditionalUsagePayload: Decodable {
         var limit_name: String?
         var metered_feature: String?
@@ -97,14 +90,9 @@ enum UsageDecoder {
               let credits = payload.credits else {
             return nil
         }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let standard = ISO8601DateFormatter()
         return credits.filter { $0.status == "available" && $0.reset_type == "codex_rate_limits" }
             .map { credit in
-                AvailableReset(expiresAt: credit.expires_at.flatMap {
-                    fractional.date(from: $0) ?? standard.date(from: $0)
-                }, id: credit.id)
+                AvailableReset(expiresAt: credit.expires_at.flatMap(ISO8601.date(from:)), id: credit.id)
             }
             .sorted { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
     }
@@ -130,87 +118,17 @@ enum UsageDecoder {
             baseLimits: LimitDurationMapper.map(primary: primary, secondary: secondary),
             additionalLimits: additional,
             updatedAt: observedAt,
-            source: .live,
             availableResetCount: payload.rate_limit_reset_credits?.available_count.flatMap { $0 >= 0 ? $0 : nil }
         )
     }
 
-    static func cachedSnapshot(fromLogBody body: String, observedAt: Date = Date()) -> UsageSnapshot? {
-        guard let data = extractRateLimitEvent(from: body),
-              let payload = try? JSONDecoder().decode(EventPayload.self, from: data),
-              payload.type == "codex.rate_limits" else {
-            return nil
+    static func resetOutcome(from data: Data) -> ResetOutcome {
+        struct Payload: Decodable { var code: String }
+        switch (try? JSONDecoder().decode(Payload.self, from: data))?.code {
+        case "reset", "already_redeemed": return .used
+        case "nothing_to_reset": return .nothingToReset
+        case "no_credit": return .noCredit
+        default: return .unconfirmed
         }
-        let primary = payload.rate_limits?.primaryBucket
-        let secondary = payload.rate_limits?.secondaryBucket
-        let additional = (payload.additional_rate_limits ?? [:]).compactMap { name, payload -> AdditionalLimit? in
-            guard let bucket = payload.firstBucket else {
-                return nil
-            }
-            return AdditionalLimit(name: name, bucket: bucket)
-        }.sorted { left, right in
-            left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
-        }
-
-        return UsageSnapshot(
-            planType: payload.plan_type,
-            baseLimits: LimitDurationMapper.map(primary: primary, secondary: secondary),
-            additionalLimits: additional,
-            updatedAt: observedAt,
-            source: .cached
-        )
-    }
-
-    private static func extractRateLimitEvent(from body: String) -> Data? {
-        guard let marker = body.range(of: "codex.rate_limits") else {
-            return nil
-        }
-
-        var candidate = marker.lowerBound
-        while candidate > body.startIndex {
-            candidate = body.index(before: candidate)
-            guard body[candidate] == "{" else {
-                continue
-            }
-            if let object = balancedObject(in: body, startingAt: candidate),
-               let data = object.data(using: .utf8),
-               let payload = try? JSONDecoder().decode(EventPayload.self, from: data),
-               payload.type == "codex.rate_limits" {
-                return data
-            }
-        }
-        return nil
-    }
-
-    private static func balancedObject(in text: String, startingAt start: String.Index) -> String? {
-        var depth = 0
-        var isInsideString = false
-        var isEscaping = false
-        var index = start
-
-        while index < text.endIndex {
-            let character = text[index]
-            if isInsideString {
-                if isEscaping {
-                    isEscaping = false
-                } else if character == "\\" {
-                    isEscaping = true
-                } else if character == "\"" {
-                    isInsideString = false
-                }
-            } else if character == "\"" {
-                isInsideString = true
-            } else if character == "{" {
-                depth += 1
-            } else if character == "}" {
-                depth -= 1
-                if depth == 0 {
-                    let end = text.index(after: index)
-                    return String(text[start..<end])
-                }
-            }
-            index = text.index(after: index)
-        }
-        return nil
     }
 }

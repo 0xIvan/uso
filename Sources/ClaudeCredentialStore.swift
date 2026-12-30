@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 struct ClaudeCredentials {
     let document: [String: Any]
@@ -64,7 +63,7 @@ final class ClaudeCredentialStore {
            let accountID = account["accountUuid"] as? String, !accountID.isEmpty {
             identity = accountID + ":" + (account["organizationUuid"] as? String ?? "")
         }
-        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        return AccountIdentifier.hash(identity)
     }
 
     private func decode(_ data: Data) throws -> ClaudeCredentials? {

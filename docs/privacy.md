@@ -6,9 +6,11 @@ only as authorization to `https://chatgpt.com/backend-api/wham/usage`
 and `https://chatgpt.com/backend-api/wham/rate-limit-reset-credits`
 to request that account's usage limits and reset expiry dates. The account ID is
 sent in the `ChatGPT-Account-Id` header to those same endpoints. It does not refresh Codex credentials.
+When you choose Use reset… and confirm, Uso sends the reset's ID and a random
+request ID to `https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume`.
 
-When a usage request fails, Uso clears the displayed usage and asks you to
-log in again. It does not read Codex logs or show previous usage as a fallback.
+When a usage request fails, Uso clears the displayed usage and retries later, or
+asks you to log in again if the sign-in was rejected. It does not read Codex logs or show previous usage as a fallback.
 
 Uso has no analytics, advertising, crash reporting, or developer-operated
 server. It does not display or log credentials. Codex credentials are never modified. HTTP
@@ -63,7 +65,7 @@ sends no prompt. Uso blocks it from opening a browser and stops it if it asks
 you to sign in. Antigravity contacts Google under its own policies.
 Providers turned off in Settings are not read: Uso does not open their
 credentials, ask for Keychain access, or send requests for them.
-Ring visibility choices are saved locally in UserDefaults.
+Ring visibility choices and pace color thresholds are saved locally in UserDefaults.
 The reset-notification preference and last successful reading for each provider
 are also saved locally in UserDefaults. Claude account/organization identifiers
 are read from `~/.claude.json` to keep its baseline stable across token renewals;

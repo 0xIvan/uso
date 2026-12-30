@@ -25,7 +25,13 @@ enum UsageRing: String, CaseIterable {
         }
     }
 
-    var icon: NSImage? {
+    var icon: NSImage? { Self.icons[self] }
+
+    private static let icons = Dictionary(uniqueKeysWithValues: allCases.compactMap { ring in
+        ring.loadIcon().map { (ring, $0) }
+    })
+
+    private func loadIcon() -> NSImage? {
         let resource: (name: String, extension: String)
         switch self {
         case .codex: resource = ("CodexLogo", "png")
@@ -58,6 +64,29 @@ final class RingSettings {
         get { defaults.object(forKey: "resetNotificationsEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "resetNotificationsEnabled") }
     }
+
+    var showsRelativeResets: Bool {
+        get { defaults.bool(forKey: "showsRelativeResets") }
+        set { defaults.set(newValue, forKey: "showsRelativeResets") }
+    }
+
+    var paceThresholds: PaceThresholds {
+        get {
+            func stored(_ key: String, _ fallback: Int) -> Int {
+                let value = defaults.object(forKey: key) as? Int ?? fallback
+                return min(max(value, PaceThresholds.range.lowerBound), PaceThresholds.range.upperBound)
+            }
+            return PaceThresholds(warning: stored(warningKey, PaceThresholds.standard.warning),
+                                  critical: stored(criticalKey, PaceThresholds.standard.critical))
+        }
+        set {
+            defaults.set(newValue.warning, forKey: warningKey)
+            defaults.set(newValue.critical, forKey: criticalKey)
+        }
+    }
+
+    private let warningKey = "paceWarningThreshold"
+    private let criticalKey = "paceCriticalThreshold"
 
     var enabled: [UsageRing] {
         var values: [String]
@@ -96,30 +125,38 @@ final class RingSettings {
 
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let settings: RingSettings
-    private let formWidth: CGFloat = 472
+    private let formWidth: CGFloat = 360
+    private let formInset: CGFloat = 20
     private let contentStack = NSStackView()
     private let loginButton = NSSwitch()
-    private let loginReviewButton = NSButton(title: "Review…", target: nil, action: nil)
+    private let loginReviewButton = InterfaceStyle.button("Review…", target: nil, action: nil)
     private let notificationsButton = NSSwitch()
+    private let warningStepper = NSStepper()
+    private let warningValue = NSTextField(labelWithString: "")
+    private let warningDetail = NSTextField(wrappingLabelWithString: "")
+    private let criticalStepper = NSStepper()
+    private let criticalValue = NSTextField(labelWithString: "")
+    private let criticalDetail = NSTextField(wrappingLabelWithString: "")
     private let notificationsStatus = NSTextField(wrappingLabelWithString: "")
-    private let updateButton = NSButton(title: "Check for Updates…", target: nil, action: nil)
-    private let guideButton = NSButton(title: "Ring guide", target: nil, action: nil)
+    private let updateButton = InterfaceStyle.button("Check for Updates…", target: nil, action: nil)
+    private lazy var guideButton = QuietButton(title: "Ring guide", target: self, action: #selector(showRingGuide(_:)))
     private let guidePopover = NSPopover()
     var onChange: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
 
     init(settings: RingSettings) {
         self.settings = settings
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 540),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 540),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Uso Settings"
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
         configureControls()
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 22
+        contentStack.spacing = 20
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
         let providerRows = UsageRing.allCases.enumerated().map { index, provider in
@@ -131,15 +168,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             toggle.state = settings.enabled.contains(provider) ? .on : .off
             toggle.setAccessibilityLabel("Show \(provider.title) in menu bar")
             toggle.toolTip = "Show \(provider.title) usage in the menu bar."
-            let image = provider.icon
-            return settingRow(title: provider.title, detail: nil, image: image, control: toggle)
+            return settingRow(title: provider.title, detail: nil, icon: InterfaceStyle.icon(provider.icon), control: toggle)
         }
         contentStack.addArrangedSubview(section("Menu bar", rows: providerRows, footer: nil, accessory: guideButton))
 
+        contentStack.addArrangedSubview(section("Pace colors", rows: [
+            settingRow(title: "Yellow", detail: warningDetail, icon: colorDot(.warning),
+                       control: thresholdControl(warningValue, warningStepper)),
+            settingRow(title: "Red", detail: criticalDetail, icon: colorDot(.critical),
+                       control: thresholdControl(criticalValue, criticalStepper)),
+        ], footer: nil, accessory: nil))
+
         let notificationRow = settingRow(title: "Limit reset alerts",
                                          detail: nil,
-                                         image: symbol("bell.badge"), control: notificationsButton)
-        styleCaption(notificationsStatus)
+                                         icon: symbolIcon("bell.badge"), control: notificationsButton)
+        InterfaceStyle.styleDetail(notificationsStatus, width: formWidth)
         notificationsStatus.isHidden = true
         contentStack.addArrangedSubview(section("Notifications", rows: [notificationRow], footer: notificationsStatus, accessory: nil))
 
@@ -147,19 +190,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         loginControls.spacing = 10
         loginControls.detachesHiddenViews = true
         let loginRow = settingRow(title: "Open at login", detail: nil,
-                                  image: symbol("power"), control: loginControls)
+                                  icon: symbolIcon("power"), control: loginControls)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let updateRow = settingRow(title: "Software updates",
                                    detail: NSTextField(wrappingLabelWithString: version.map { "Version \($0)" } ?? "Development build"),
-                                   image: symbol("arrow.triangle.2.circlepath"), control: updateButton)
+                                   icon: symbolIcon("arrow.triangle.2.circlepath"), control: updateButton)
         contentStack.addArrangedSubview(section("General", rows: [loginRow, updateRow], footer: nil, accessory: nil))
 
         if let content = window.contentView {
             content.addSubview(contentStack)
             NSLayoutConstraint.activate([
-                contentStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-                contentStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-                contentStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
+                contentStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: formInset),
+                contentStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
             ])
         }
         updateLoginStatus()
@@ -175,8 +217,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         loginButton.setAccessibilityLabel("Open Uso at login")
         loginReviewButton.target = self
         loginReviewButton.action = #selector(reviewLoginItemsPressed)
-        loginReviewButton.bezelStyle = .rounded
-        loginReviewButton.controlSize = .small
         loginReviewButton.isHidden = true
         notificationsButton.target = self
         notificationsButton.controlSize = .small
@@ -184,20 +224,66 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notificationsButton.state = settings.resetNotificationsEnabled ? .on : .off
         notificationsButton.setAccessibilityLabel("Notify about usage resets")
         notificationsButton.setAccessibilityHelp("Notify when a provider has more usage available, or when new Codex reset credits arrive.")
+        for (stepper, label) in [(warningStepper, "Yellow threshold, percent ahead of pace"), (criticalStepper, "Red threshold, percent ahead of pace")] {
+            stepper.minValue = Double(PaceThresholds.range.lowerBound)
+            stepper.maxValue = Double(PaceThresholds.range.upperBound)
+            stepper.valueWraps = false
+            stepper.controlSize = .small
+            stepper.target = self
+            stepper.action = #selector(thresholdChanged(_:))
+            stepper.setAccessibilityLabel(label)
+        }
+        updateThresholdControls()
         updateButton.target = self
         updateButton.action = #selector(checkForUpdatesPressed)
-        updateButton.bezelStyle = .rounded
-        updateButton.controlSize = .small
-        updateButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         updateButton.isEnabled = false
-        guideButton.target = self
-        guideButton.action = #selector(showRingGuide(_:))
-        guideButton.isBordered = false
-        guideButton.font = .systemFont(ofSize: 11)
-        guideButton.contentTintColor = .secondaryLabelColor
-        guideButton.image = symbol("questionmark.circle")
+        guideButton.image = InterfaceStyle.symbol("questionmark.circle", size: 11)
         guideButton.imagePosition = .imageLeading
         guideButton.imageHugsTitle = true
+    }
+
+    private func thresholdControl(_ value: NSTextField, _ stepper: NSStepper) -> NSView {
+        value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        value.setAccessibilityElement(false)
+        let stack = NSStackView(views: [value, stepper])
+        stack.spacing = 6
+        return stack
+    }
+
+    private func colorDot(_ band: UsagePaceBand) -> NSImageView {
+        InterfaceStyle.icon(NSImage(size: NSSize(width: 16, height: 16), flipped: false) { bounds in
+            PacePalette.color(for: band).setFill()
+            NSBezierPath(ovalIn: bounds.insetBy(dx: 3, dy: 3)).fill()
+            return true
+        })
+    }
+
+    private func symbolIcon(_ name: String) -> NSImageView {
+        InterfaceStyle.icon(InterfaceStyle.symbol(name, size: 13), tint: InterfaceStyle.secondaryText)
+    }
+
+    private func updateThresholdControls() {
+        let thresholds = settings.paceThresholds
+        warningStepper.integerValue = thresholds.warning
+        criticalStepper.integerValue = thresholds.critical
+        warningValue.stringValue = "\(thresholds.warning)%"
+        criticalValue.stringValue = "\(thresholds.critical)%"
+        warningDetail.stringValue = thresholds.warningDescription
+        criticalDetail.stringValue = thresholds.criticalDescription
+    }
+
+    @objc private func thresholdChanged(_ sender: NSStepper) {
+        var thresholds = settings.paceThresholds
+        if sender === warningStepper {
+            thresholds.warning = sender.integerValue
+            thresholds.critical = max(thresholds.critical, thresholds.warning)
+        } else {
+            thresholds.critical = sender.integerValue
+            thresholds.warning = min(thresholds.warning, thresholds.critical)
+        }
+        settings.paceThresholds = thresholds
+        updateThresholdControls()
+        onChange?()
     }
 
     func present() {
@@ -221,106 +307,37 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func section(_ title: String, rows: [NSView], footer: NSTextField?, accessory: NSView?) -> NSView {
-        let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let headingRow = NSStackView(views: [heading, NSView()] + (accessory.map { [$0] } ?? []))
-        headingRow.alignment = .centerY
-        headingRow.widthAnchor.constraint(equalToConstant: formWidth).isActive = true
-        let stack = NSStackView(views: [headingRow, groupedRows(rows)] + (footer.map { [$0] } ?? []))
+        let heading = InterfaceStyle.label(title, size: 11, weight: .semibold, color: InterfaceStyle.secondaryText)
+        let headingRow = InterfaceStyle.row([heading], trailing: accessory.map { [$0] } ?? [], width: formWidth)
+        let ruledRows = rows.flatMap { [InterfaceStyle.hairline(width: formWidth), $0] }
+        let stack = NSStackView(views: [headingRow] + ruledRows + (footer.map { [$0] } ?? []))
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
+        stack.spacing = 7
         stack.detachesHiddenViews = true
-        stack.widthAnchor.constraint(equalToConstant: formWidth).isActive = true
         return stack
     }
 
-    private func groupedRows(_ rows: [NSView]) -> NSView {
-        var views: [NSView] = []
-        for (index, row) in rows.enumerated() {
-            if index > 0 {
-                let divider = NSBox()
-                divider.boxType = .separator
-                views.append(divider)
-            }
-            views.append(row)
-        }
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let box = NSBox()
-        box.boxType = .custom
-        box.fillColor = .controlBackgroundColor
-        box.borderColor = .separatorColor.withAlphaComponent(0.45)
-        box.borderWidth = 0.5
-        box.cornerRadius = 10
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(stack)
-        NSLayoutConstraint.activate([
-            box.widthAnchor.constraint(equalToConstant: formWidth),
-            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
-            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12),
-        ])
-        for view in views { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        return box
-    }
-
-    private func settingRow(title: String, detail: NSTextField?, image: NSImage?, control: NSView) -> NSView {
-        let icon = NSImageView()
-        icon.image = image
-        icon.contentTintColor = .secondaryLabelColor
-        icon.imageScaling = .scaleProportionallyDown
-        icon.setAccessibilityElement(false)
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 24),
-            icon.heightAnchor.constraint(equalToConstant: 24),
-        ])
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 13, weight: .medium)
-        let text = NSStackView(views: [label] + (detail.map { [$0] } ?? []))
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 3
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    private func settingRow(title: String, detail: NSTextField?, icon: NSImageView, control: NSView) -> NSView {
         if let detail {
             detail.font = .systemFont(ofSize: 11)
-            detail.textColor = .secondaryLabelColor
-            detail.preferredMaxLayoutWidth = 320
-            detail.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
+            detail.textColor = InterfaceStyle.secondaryText
         }
+        let text = NSStackView(views: [InterfaceStyle.title(title)] + (detail.map { [$0] } ?? []))
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
         control.setContentHuggingPriority(.required, for: .horizontal)
         control.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let row = NSStackView(views: [icon, text, spacer, control])
-        row.distribution = .fill
-        row.alignment = .centerY
-        row.spacing = 12
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        let row = InterfaceStyle.row([icon, text], trailing: [control], width: formWidth)
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
         return row
-    }
-
-    private func symbol(_ name: String) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-    }
-
-    private func styleCaption(_ field: NSTextField) {
-        field.font = .systemFont(ofSize: 11)
-        field.textColor = .secondaryLabelColor
-        field.preferredMaxLayoutWidth = formWidth
-        field.widthAnchor.constraint(equalToConstant: formWidth).isActive = true
     }
 
     private func resizeToFitContent() {
         guard let window else { return }
         window.contentView?.layoutSubtreeIfNeeded()
-        let size = NSSize(width: 520, height: ceil(contentStack.fittingSize.height) + 48)
+        let size = NSSize(width: formWidth + formInset * 2, height: ceil(contentStack.fittingSize.height) + 28)
         if window.contentView?.frame.size != size { window.setContentSize(size) }
     }
 
@@ -355,8 +372,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func showRingGuide(_ sender: NSButton) {
         if guidePopover.isShown { guidePopover.close(); return }
-        let heading = NSTextField(labelWithString: "Reading the rings")
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        let heading = InterfaceStyle.title("Reading the rings")
         let limits = BaseLimits(fiveHour: LimitBucket(usedPercent: 20, windowMinutes: 300, resetAt: Date().addingTimeInterval(14400).timeIntervalSince1970),
                                 weekly: LimitBucket(usedPercent: 20, windowMinutes: 10080, resetAt: Date().addingTimeInterval(483840).timeIntervalSince1970))
         let rings = NSImageView(image: RingRenderer.statusImage(limits: [limits]))
@@ -372,27 +388,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         ringLabels.spacing = 3
         let ringRow = NSStackView(views: [rings, ringLabels])
         ringRow.spacing = 12
-        let explanation = NSTextField(wrappingLabelWithString: "Colors compare your usage with the time elapsed in each window.")
-        explanation.font = .systemFont(ofSize: 12)
-        explanation.textColor = .secondaryLabelColor
-        explanation.preferredMaxLayoutWidth = 286
+        let explanation = InterfaceStyle.wrappingDetail("Colors compare your usage with the time elapsed in each window.", width: 286)
         let stack = NSStackView(views: [heading, ringRow, explanation])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
+        let thresholds = settings.paceThresholds
         for (title, detail, color) in [
-            ("Green · On pace", "Within the allowance for the time elapsed.", NSColor.systemGreen),
-            ("Yellow · Slightly over pace", "Up to 5 percentage points ahead.", NSColor.systemYellow),
-            ("Red · Over pace or exhausted", "More than 5 points ahead, or no usage left.", NSColor.systemRed),
-            ("Gray · Pace unavailable", "Timing information is not available.", NSColor.secondaryLabelColor),
+            ("Green · On pace", thresholds.warning == 0 ? "Within the allowance for the time elapsed." : "Up to \(thresholds.warning)% ahead of pace.", PacePalette.textColor(for: .healthy)),
+            ("Yellow · Slightly over pace", "\(thresholds.warningDescription).", PacePalette.textColor(for: .warning)),
+            ("Red · Over pace or exhausted", "\(thresholds.criticalDescription), or no usage left.", PacePalette.textColor(for: .critical)),
+            ("Gray · Pace unavailable", "Timing information is not available.", InterfaceStyle.secondaryText),
         ] {
-            let label = NSTextField(labelWithString: title)
-            label.font = .systemFont(ofSize: 12, weight: .medium)
-            label.textColor = color
-            let description = NSTextField(wrappingLabelWithString: detail)
-            description.font = .systemFont(ofSize: 11)
-            description.textColor = .secondaryLabelColor
-            description.preferredMaxLayoutWidth = 286
+            let label = InterfaceStyle.label(title, size: 12, weight: .medium, color: color)
+            let description = InterfaceStyle.wrappingDetail(detail, width: 286)
             let row = NSStackView(views: [label, description])
             row.orientation = .vertical
             row.alignment = .leading

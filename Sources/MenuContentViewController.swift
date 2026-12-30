@@ -4,27 +4,27 @@ final class MenuContentViewController: NSViewController {
     var onRefresh: (() -> Void)?
     var onSettings: (() -> Void)?
     var onQuit: (() -> Void)?
+    var onUseReset: (() -> Void)?
+    var onToggleResetStyle: (() -> Void)?
 
     private var presentations = Dictionary(uniqueKeysWithValues: UsageRing.allCases.map { ($0, UsagePresentation.loading) })
     private var enabled = UsageRing.allCases
+    private var thresholds = PaceThresholds.standard
+    private var showsRelativeResets = false
+    private let menuWidth: CGFloat = 320
     private let contentWidth: CGFloat = 288
-    private let cardInset: CGFloat = 12
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 210))
+        view = NSView(frame: NSRect(x: 0, y: 0, width: menuWidth, height: 210))
         rebuild()
     }
 
-    func update(_ presentations: [UsageRing: UsagePresentation], enabled: [UsageRing]) {
+    func update(_ presentations: [UsageRing: UsagePresentation], enabled: [UsageRing], thresholds: PaceThresholds = .standard,
+                showsRelativeResets: Bool = false) {
         self.presentations = presentations
         self.enabled = enabled
-        guard isViewLoaded else {
-            return
-        }
-        rebuild()
-    }
-
-    func appearanceDidChange() {
+        self.thresholds = thresholds
+        self.showsRelativeResets = showsRelativeResets
         guard isViewLoaded else {
             return
         }
@@ -34,53 +34,31 @@ final class MenuContentViewController: NSViewController {
     private func rebuild() {
         view.subviews.forEach { $0.removeFromSuperview() }
 
-        let content = NSStackView()
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 12
+        var blocks: [NSView] = UsageRing.allCases.compactMap { provider in
+            presentations[provider].flatMap { $0.hasSignIn ? providerBlock(provider, $0) : nil }
+        }
+        if blocks.isEmpty {
+            if enabled.isEmpty {
+                blocks = [InterfaceStyle.wrappingDetail("All providers are off. Turn one on in Settings.", width: contentWidth)]
+            } else if isRefreshing {
+                blocks = [InterfaceStyle.wrappingDetail("Checking signed-in providers…", width: contentWidth)]
+            } else {
+                blocks = enabled.map(signInRow)
+            }
+        }
+
+        let header = headerView()
+        let content = column([header] + blocks.flatMap { [InterfaceStyle.hairline(width: contentWidth), $0] }, spacing: 11)
+        content.setCustomSpacing(6, after: header)
         content.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content)
-
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            content.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
-            content.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
         ])
 
-        content.addArrangedSubview(headerView())
-
-        for provider in UsageRing.allCases {
-            guard let presentation = presentations[provider], presentation.hasSignIn else { continue }
-            if let previousSection = content.arrangedSubviews.last {
-                content.setCustomSpacing(provider == .codex ? 18 : 20, after: previousSection)
-            }
-            let heading = sectionLabel(provider.title)
-            content.addArrangedSubview(heading)
-            content.setCustomSpacing(8, after: heading)
-            if let snapshot = presentation.snapshot, snapshot.hasAnyData {
-                addSnapshot(snapshot, provider: provider, to: content)
-            } else {
-                content.addArrangedSubview(emptyStateView(for: provider, presentation: presentation))
-            }
-        }
-
-        if signedInPresentations.isEmpty {
-            if enabled.isEmpty {
-                content.addArrangedSubview(messageLabel("All providers are off. Turn one on in Settings."))
-            } else if isRefreshing {
-                content.addArrangedSubview(messageLabel("Checking signed-in providers…"))
-            } else {
-                content.addArrangedSubview(card(containing: enabled.map(signInRow)))
-            }
-        }
-
-        content.addArrangedSubview(separator())
-        content.addArrangedSubview(controlsView())
-
         view.layoutSubtreeIfNeeded()
-        let height = ceil(content.fittingSize.height) + 26
-        preferredContentSize = NSSize(width: 320, height: height)
+        preferredContentSize = NSSize(width: menuWidth, height: ceil(content.fittingSize.height) + 12)
         view.frame.size = preferredContentSize
     }
 
@@ -88,479 +66,165 @@ final class MenuContentViewController: NSViewController {
         UsageRing.allCases.compactMap { presentations[$0] }.filter(\.hasSignIn)
     }
 
-    private var headerSnapshot: UsageSnapshot? {
-        signedInPresentations
-            .compactMap(\.snapshot).filter(\.hasAnyData)
-            .max { $0.updatedAt < $1.updatedAt }
-    }
-
     private var isRefreshing: Bool {
         presentations.values.contains(where: \.isRefreshing)
     }
 
-    private var hasLiveSnapshot: Bool {
-        signedInPresentations.contains {
-            $0.snapshot?.source == .live && $0.snapshot?.hasAnyData == true
+    private var statusText: String {
+        if isRefreshing { return "Refreshing…" }
+        let signedIn = signedInPresentations
+        if let updated = signedIn.compactMap(\.snapshot).filter(\.hasAnyData).map(\.updatedAt).max() {
+            return "Updated \(UsageFormatting.updated(updated))"
         }
-    }
-
-    private func providerIssueText(_ presentation: UsagePresentation, provider: UsageRing) -> String? {
-        guard let issue = presentation.issue else { return nil }
-        return issue == .offlineCached && !hasLiveSnapshot ? nil : issue.title(for: provider)
+        if enabled.isEmpty { return "Uso" }
+        if signedIn.isEmpty { return "Not signed in" }
+        return signedIn.contains { $0.issue != nil && $0.issue != .noData } ? "Offline" : "Uso"
     }
 
     private func headerView() -> NSView {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.imageScaling = .scaleProportionallyDown
-        icon.setAccessibilityElement(false)
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 32),
-            icon.heightAnchor.constraint(equalToConstant: 32),
-        ])
-
-        let title = label("Uso", size: 13, weight: .semibold, color: .labelColor)
-        let freshness: NSTextField?
-        if let snapshot = headerSnapshot {
-            freshness = label(
-                "Updated \(UsageFormatting.updated(snapshot.updatedAt))",
-                size: 11,
-                weight: .regular,
-                color: .secondaryLabelColor
-            )
-        } else if isRefreshing {
-            freshness = label("Refreshing…", size: 11, weight: .regular, color: .secondaryLabelColor)
-        } else {
-            freshness = nil
-        }
-
-        let text = NSStackView(views: [title] + (freshness.map { [$0] } ?? []))
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 1
-
-        let status = statusBadge()
-        let row = NSStackView(views: [icon, text, flexibleSpacer()] + (status.map { [$0] } ?? []))
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 9
-        row.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        return row
-    }
-
-    private func addSnapshot(_ snapshot: UsageSnapshot, provider: UsageRing, to content: NSStackView) {
-        if let issue = presentations[provider].flatMap({ providerIssueText($0, provider: provider) }) {
-            content.addArrangedSubview(messageLabel(issue))
-        }
-
-        var baseRows: [NSView] = []
-        if let fiveHour = snapshot.baseLimits.fiveHour {
-            baseRows.append(limitRow(
-                role: .fiveHour,
-                bucket: fiveHour,
-                provider: provider,
-                width: contentWidth - (cardInset * 2)
-            ))
-        }
-        if let weekly = snapshot.baseLimits.weekly {
-            baseRows.append(limitRow(
-                role: .weekly,
-                bucket: weekly,
-                provider: provider,
-                width: contentWidth - (cardInset * 2)
-            ))
-        }
-        if provider == .codex, let count = snapshot.availableResetCount {
-            baseRows.append(resetCountRow(count, resets: snapshot.availableResets))
-        }
-        if !baseRows.isEmpty {
-            content.addArrangedSubview(card(containing: baseRows))
-        }
-
-        let additionalLimits = MenuLimitFilter.visibleAdditionalLimits(snapshot.additionalLimits)
-        guard provider == .codex, !additionalLimits.isEmpty else {
-            return
-        }
-        content.addArrangedSubview(sectionLabel("Additional limits"))
-        let rows = additionalLimits.map {
-            additionalRow($0, width: contentWidth - (cardInset * 2))
-        }
-        content.addArrangedSubview(card(containing: rows, spacing: 9))
-    }
-
-    private func limitRow(role: BaseLimitRole, bucket: LimitBucket, provider: UsageRing, width: CGFloat) -> NSView {
-        let resetText: String
-        switch role {
-        case .fiveHour:
-            resetText = provider.hasUnstartedWindow(bucket) ? "Window not started" : UsageFormatting.resetTime(bucket.resetAt)
-        case .weekly:
-            resetText = UsageFormatting.resetDateText(bucket.resetAt)
-        }
-
-        let exhausted = bucket.remainingPercent <= 0
-        let nameLabel = label(role.title(for: bucket), size: 13, weight: .semibold, color: .labelColor)
-        let resetLabel = label(resetText, size: 11, weight: .regular, color: cardSecondaryColor)
-        let textStack = NSStackView(views: [nameLabel] + (exhausted ? [] : [resetLabel]))
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-
-        let pace = UsagePaceCalculator.calculate(bucket: bucket)
-        let tintColor = PacePalette.color(for: bucket)
-        let percentLabel = label(
-            exhausted ? UsageFormatting.limitReached(bucket) : "\(UsageFormatting.percent(bucket.remainingPercent)) remaining",
-            size: 12,
-            weight: .semibold,
-            color: tintColor
-        )
-        percentLabel.alignment = .right
-        percentLabel.setContentHuggingPriority(.required, for: .horizontal)
-        if exhausted {
-            percentLabel.lineBreakMode = .byWordWrapping
-            percentLabel.maximumNumberOfLines = 0
-            percentLabel.preferredMaxLayoutWidth = width - nameLabel.intrinsicContentSize.width - 8
-            percentLabel.widthAnchor.constraint(equalToConstant: percentLabel.preferredMaxLayoutWidth).isActive = true
-            percentLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-            nameLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-
-        let header = NSStackView(views: [textStack] + (exhausted ? [] : [flexibleSpacer()]) + [percentLabel])
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 8
-        header.widthAnchor.constraint(equalToConstant: width).isActive = true
-
-        guard !exhausted, let pace else {
-            return header
-        }
-
-        let status = UsageFormatting.paceStatus(pace).map {
-            label($0, size: 11, weight: .semibold, color: tintColor)
-        }
-        let paceBar = UsagePaceBarView(pace: pace, tintColor: tintColor)
-        paceBar.widthAnchor.constraint(equalToConstant: width).isActive = true
-
-        let behind = UsageFormatting.behindPace(pace).map {
-            label($0, size: 9, weight: .regular, color: cardTertiaryColor)
-        }
-        let expected = label(
-            "On pace \(UsageFormatting.percent(pace.expectedUsedPercent))",
-            size: 9,
-            weight: .regular,
-            color: cardTertiaryColor
-        )
-        let legend = NSStackView(views: (behind.map { [$0] } ?? []) + [flexibleSpacer(), expected])
-        legend.orientation = .horizontal
-        legend.alignment = .centerY
-        legend.widthAnchor.constraint(equalToConstant: width).isActive = true
-
-        let row = NSStackView(views: [header] + (status.map { [$0] } ?? []) + [paceBar, legend])
-        row.orientation = .vertical
-        row.alignment = .leading
-        row.spacing = 4
-        row.setCustomSpacing(8, after: header)
-        return row
-    }
-
-    private func resetCountRow(_ count: Int, resets: [AvailableReset]?) -> NSView {
-        let title = label("Available resets", size: 12, weight: .medium, color: .labelColor)
-        let value = label(String(count), size: 12, weight: .semibold, color: .labelColor)
-        value.setContentHuggingPriority(.required, for: .horizontal)
-        let row = NSStackView(views: [title, flexibleSpacer(), value])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.widthAnchor.constraint(equalToConstant: contentWidth - (cardInset * 2)).isActive = true
-        guard count > 0 else {
-            return row
-        }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        let expiryTexts = resets?.map { reset in
-            reset.expiresAt.map { "Expires \(formatter.string(from: $0))" } ?? "Expiry unavailable"
-        } ?? ["Expiry unavailable"]
-        let details = expiryTexts.map { label($0, size: 11, weight: .regular, color: cardSecondaryColor) }
-        let stack = NSStackView(views: [row] + details)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        return stack
-    }
-
-    private func additionalRow(_ limit: AdditionalLimit, width: CGFloat) -> NSView {
-        let indicator = NSView()
-        indicator.wantsLayer = true
-        indicator.layer?.backgroundColor = PacePalette.color(for: limit.bucket).cgColor
-        indicator.layer?.cornerRadius = 3
-        indicator.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            indicator.widthAnchor.constraint(equalToConstant: 6),
-            indicator.heightAnchor.constraint(equalToConstant: 6),
-        ])
-
-        let name = label(limit.name, size: 11, weight: .medium, color: .labelColor)
-        name.lineBreakMode = .byTruncatingTail
-        let reset = label(UsageFormatting.adaptiveReset(limit.bucket), size: 10, weight: .regular, color: cardTertiaryColor)
-        let percent = label(
-            "\(UsageFormatting.percent(limit.bucket.remainingPercent)) left",
-            size: 11,
-            weight: .semibold,
-            color: PacePalette.color(for: limit.bucket)
-        )
-        percent.setContentHuggingPriority(.required, for: .horizontal)
-
-        let text = NSStackView(views: [name, reset])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 1
-
-        let row = NSStackView(views: [indicator, text, flexibleSpacer(), percent])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 7
-        row.widthAnchor.constraint(equalToConstant: width).isActive = true
-        return row
-    }
-
-    private func emptyStateView(for provider: UsageRing, presentation: UsagePresentation) -> NSView {
-        let titleText: String
-        let detailText: String
-        if presentation.isRefreshing {
-            titleText = "Loading usage…"
-            detailText = "Checking \(provider.title) usage."
-        } else {
-            switch presentation.issue {
-            case .notSignedIn:
-                titleText = "Not signed in"
-                detailText = "Sign in to \(provider.title) to make usage available."
-            case .noData:
-                titleText = "No usage data"
-                detailText = "\(provider.title) did not report any recognized limits."
-            case .unavailable where provider != .codex,
-                 .offlineCached where provider != .codex,
-                 .rateLimited where provider != .codex:
-                titleText = "Usage temporarily unavailable"
-                detailText = presentation.issue == .rateLimited
-                    ? "\(provider.title) rate limited the request. Uso will retry in five minutes."
-                    : "Uso will retry automatically. You can also click Refresh."
-            case .unavailable, .offlineCached, .signInExpired, .rateLimited:
-                titleText = "Log in again"
-                detailText = provider == .codex
-                    ? "Could not fetch Codex usage. Sign in to Codex, then refresh."
-                    : "Could not fetch \(provider.title) usage. Open \(provider.appName) to renew its sign-in, then refresh."
-            case nil:
-                titleText = "No usage data"
-                detailText = "Refresh to check again."
-            }
-        }
-        let title = label(titleText, size: 13, weight: .semibold, color: .labelColor)
-        let detail = NSTextField(wrappingLabelWithString: detailText)
-        detail.font = .systemFont(ofSize: 11)
-        detail.textColor = .secondaryLabelColor
-        detail.widthAnchor.constraint(equalToConstant: contentWidth - cardInset * 2).isActive = true
-        detail.setContentCompressionResistancePriority(.required, for: .vertical)
-        let stack = NSStackView(views: [title, detail])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        return card(containing: [stack])
-    }
-
-    private func controlsView() -> NSView {
-        let refresh = actionButton(title: isRefreshing ? "Refreshing…" : "Refresh",
-                                   symbol: "arrow.clockwise", action: #selector(refreshPressed))
+        let refresh = QuietButton(symbol: "arrow.clockwise", label: "Refresh", target: self, action: #selector(refreshPressed))
         refresh.isEnabled = !isRefreshing
-        let settings = actionButton(title: "Settings", symbol: "gearshape", action: #selector(settingsPressed))
-        let quit = actionButton(title: "Quit", symbol: "power", bordered: false, action: #selector(quitPressed))
-        let row = NSStackView(views: [refresh, settings, flexibleSpacer(), quit])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        return row
+        let settings = QuietButton(symbol: "gearshape", label: "Settings", target: self, action: #selector(settingsPressed))
+        let quit = QuietButton(symbol: "power", label: "Quit Uso", target: self, action: #selector(quitPressed))
+        // Wider than the content so the last glyph, not its click area, lines up with the text below.
+        return InterfaceStyle.row([InterfaceStyle.detail(statusText)], trailing: [refresh, settings, quit], spacing: 4, width: contentWidth + 5)
     }
 
-    private func signInRow(_ provider: UsageRing) -> NSView {
-        let copy = provider.loginCommand.map { _ in actionButton(title: "Copy command", symbol: nil, action: #selector(copyLoginCommand(_:))) }
-        copy?.tag = UsageRing.allCases.firstIndex(of: provider) ?? 0
-        copy?.setAccessibilityLabel("Copy \(provider.title) login command")
-        copy?.setContentHuggingPriority(.required, for: .horizontal)
-        copy?.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let instruction = provider.loginCommand.map { "run \($0)" } ?? "open \(provider.appName) and sign in"
-        let text = NSTextField(wrappingLabelWithString: "\(provider.title): \(instruction)")
-        text.font = .systemFont(ofSize: 11)
-        text.textColor = cardSecondaryColor
-        text.preferredMaxLayoutWidth = contentWidth - cardInset * 2 - (copy.map { $0.fittingSize.width + 8 } ?? 0)
-        text.widthAnchor.constraint(equalToConstant: text.preferredMaxLayoutWidth).isActive = true
-        text.setContentCompressionResistancePriority(.required, for: .vertical)
-        let row = NSStackView(views: [text] + (copy.map { [$0] } ?? []))
-        row.alignment = .centerY
-        row.spacing = 8
-        row.widthAnchor.constraint(equalToConstant: contentWidth - cardInset * 2).isActive = true
-        return row
+    // MARK: - Providers
+
+    private func providerBlock(_ provider: UsageRing, _ presentation: UsagePresentation) -> NSView {
+        let heading = [InterfaceStyle.icon(provider.icon), InterfaceStyle.title(provider.title)]
+        guard let snapshot = presentation.snapshot, snapshot.hasAnyData else {
+            let state = emptyState(for: provider, presentation: presentation)
+            return column([
+                InterfaceStyle.row(heading, trailing: [InterfaceStyle.detail(state.title, color: .labelColor)], spacing: 7, width: contentWidth),
+                InterfaceStyle.wrappingDetail(state.detail, width: contentWidth),
+            ], spacing: 4)
+        }
+
+        var limits = [(BaseLimitRole.weekly, snapshot.baseLimits.weekly), (.fiveHour, snapshot.baseLimits.fiveHour)].compactMap { role, bucket in
+            bucket.map { (name: role.title(for: $0), bucket: $0) }
+        }
+        if provider == .codex {
+            limits += MenuLimitFilter.visibleAdditionalLimits(snapshot.additionalLimits).map { ($0.name, $0.bucket) }
+        }
+        var rows = limits.enumerated().map { index, limit in
+            limitView(limit.name, limit.bucket, provider: provider, heading: index == 0 ? heading : [])
+        }
+        if rows.isEmpty { rows.append(InterfaceStyle.row(heading, spacing: 7, width: contentWidth)) }
+        if provider == .codex, let count = snapshot.availableResetCount, count > 0 {
+            rows.append(resetsRow(count, resets: snapshot.availableResets))
+        }
+        return column(rows, spacing: 9)
     }
 
-    private func actionButton(title: String, symbol: String?, bordered: Bool = true, action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.bezelStyle = .rounded
-        button.isBordered = bordered
-        button.controlSize = .small
-        button.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        button.imageHugsTitle = true
-        button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
-            .withSymbolConfiguration(.init(pointSize: NSFont.smallSystemFontSize, weight: .regular))
-        button.imagePosition = .imageLeading
-        button.contentTintColor = bordered ? nil : .secondaryLabelColor
+    private func limitView(_ name: String, _ bucket: LimitBucket, provider: UsageRing, heading: [NSView]) -> NSView {
+        let isExhausted = bucket.remainingPercent <= 0
+        let nameLabel = InterfaceStyle.detail(name)
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let remaining = InterfaceStyle.label(
+            isExhausted ? "Limit reached" : "\(UsageFormatting.percent(bucket.remainingPercent)) left",
+            size: heading.isEmpty ? 12 : 13,
+            weight: heading.isEmpty ? .medium : .semibold,
+            color: isExhausted ? PacePalette.textColor(for: .critical) : .labelColor
+        )
+        let top = InterfaceStyle.row(heading + [nameLabel], trailing: [remaining], spacing: 7, width: contentWidth)
+
+        let pace = isExhausted ? nil : UsagePaceCalculator.calculate(bucket: bucket)
+        let paceLabel = pace.map { pace -> NSTextField in
+            let band = thresholds.band(for: pace)
+            return InterfaceStyle.detail(UsageFormatting.pace(pace), color: band == .healthy ? InterfaceStyle.secondaryText : PacePalette.textColor(for: band))
+        }
+        let bottom = InterfaceStyle.row(paceLabel.map { [$0] } ?? [], trailing: [resetView(bucket, provider: provider)], width: contentWidth)
+        guard !isExhausted else { return column([top, bottom], spacing: 3) }
+
+        let bar = UsageBarView(name: "\(provider.title) \(name)", remainingPercent: bucket.remainingPercent,
+                               onPaceRemainingPercent: pace.map { 100 - $0.expectedUsedPercent },
+                               color: PacePalette.color(for: bucket, thresholds: thresholds))
+        bar.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        return column([top, bar, bottom], spacing: 3)
+    }
+
+    private func resetView(_ bucket: LimitBucket, provider: UsageRing) -> NSView {
+        if provider.hasUnstartedWindow(bucket) { return InterfaceStyle.detail("Window not started") }
+        guard let date = UsageFormatting.resetDate(bucket.resetAt) else { return InterfaceStyle.detail("Reset time unavailable") }
+        let includesDate = bucket.windowMinutes ?? 0 >= 1_440
+        return resetStyleButton(showsRelativeResets
+            ? "Resets \(UsageFormatting.countdown(to: date))"
+            : "Resets \(UsageFormatting.dateTime(date, includesDate: includesDate))")
+    }
+
+    private func resetsRow(_ count: Int, resets: [AvailableReset]?) -> NSView {
+        let summary = "\(count) reset\(count == 1 ? "" : "s") · "
+        let details: NSView
+        if let expiry = resets?.first?.expiresAt {
+            let when = showsRelativeResets ? UsageFormatting.countdown(to: expiry) : UsageFormatting.dayOrTime(expiry)
+            details = resetStyleButton("\(summary)\(count == 1 ? "expires" : "next expires") \(when)")
+        } else {
+            details = InterfaceStyle.detail("\(summary)expiry unavailable")
+        }
+        let use = InterfaceStyle.button("Use reset…", target: self, action: #selector(useResetPressed))
+        use.isEnabled = presentations[.codex]?.isRefreshing != true
+        use.setAccessibilityLabel("Use a Codex reset")
+        return InterfaceStyle.row([details], trailing: [use], width: contentWidth)
+    }
+
+    private func resetStyleButton(_ title: String) -> NSButton {
+        let button = QuietButton(title: title, target: self, action: #selector(resetStylePressed))
+        button.setAccessibilityHelp(showsRelativeResets ? "Show dates" : "Show time remaining")
         return button
     }
 
-    private func separator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        box.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        return box
+    private func emptyState(for provider: UsageRing, presentation: UsagePresentation) -> (title: String, detail: String) {
+        if presentation.isRefreshing { return ("Loading usage…", "Checking \(provider.title) usage.") }
+        switch presentation.issue {
+        case .notSignedIn:
+            return ("Not signed in", "Sign in to \(provider.title) to make usage available.")
+        case .noData:
+            return ("No usage data", "\(provider.title) did not report any recognized limits.")
+        case .unavailable:
+            return ("Usage temporarily unavailable", "Uso will retry automatically. You can also click Refresh.")
+        case .rateLimited:
+            return ("Usage temporarily unavailable", "\(provider.title) rate limited the request. Uso will retry in five minutes.")
+        case .signInExpired:
+            return ("Log in again", provider == .codex
+                ? "Could not fetch Codex usage. Sign in to Codex, then refresh."
+                : "Could not fetch \(provider.title) usage. Open \(provider.appName) to renew its sign-in, then refresh.")
+        case nil:
+            return ("No usage data", "Refresh to check again.")
+        }
     }
 
-    private func card(containing views: [NSView], spacing: CGFloat = 12) -> NSView {
-        var arrangedViews: [NSView] = []
-        for (index, view) in views.enumerated() {
-            if index > 0 {
-                arrangedViews.append(cardSeparator())
-            }
-            arrangedViews.append(view)
-        }
+    private func signInRow(_ provider: UsageRing) -> NSView {
+        let copy = provider.loginCommand.map { _ in InterfaceStyle.button("Copy command", target: self, action: #selector(copyLoginCommand(_:))) }
+        copy?.tag = UsageRing.allCases.firstIndex(of: provider) ?? 0
+        copy?.setAccessibilityLabel("Copy \(provider.title) login command")
+        let instruction = provider.loginCommand.map { "run \($0)" } ?? "open \(provider.appName) and sign in"
+        let textWidth = contentWidth - InterfaceStyle.iconSize - 16 - (copy.map { $0.fittingSize.width + 8 } ?? 0)
+        let text = InterfaceStyle.wrappingDetail("\(provider.title): \(instruction)", width: textWidth)
+        return InterfaceStyle.row([InterfaceStyle.icon(provider.icon), text], trailing: copy.map { [$0] } ?? [], width: contentWidth)
+    }
 
-        let stack = NSStackView(views: arrangedViews)
+    private func column(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = spacing
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let box = NSBox()
-        box.boxType = .custom
-        box.fillColor = appearanceColor(
-            light: NSColor(calibratedWhite: 0, alpha: 0.035),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.055)
-        )
-        box.borderColor = appearanceColor(
-            light: NSColor(calibratedWhite: 0, alpha: 0.09),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.11)
-        )
-        box.borderWidth = 1
-        box.cornerRadius = 9
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            box.widthAnchor.constraint(equalToConstant: contentWidth),
-            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: cardInset),
-            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -cardInset),
-            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 11),
-            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -11),
-        ])
-        return box
+        return stack
     }
 
-    private func cardSeparator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        box.widthAnchor.constraint(equalToConstant: contentWidth - (cardInset * 2)).isActive = true
-        return box
-    }
+    // MARK: - Actions
 
-    private func statusBadge() -> NSView? {
-        let providers = Array(presentations.values)
-        if hasLiveSnapshot { return nil }
-        let text: String
-        let color: NSColor
-        if headerSnapshot != nil {
-            text = "Cached"
-            color = .systemOrange
-        } else if isRefreshing || enabled.isEmpty {
-            return nil
-        } else if !providers.contains(where: \.hasSignIn) {
-            text = "No sign-in"
-            color = .secondaryLabelColor
-        } else if providers.contains(where: { $0.issue != nil && $0.issue != .noData && $0.issue != .notSignedIn }) {
-            text = "Offline"
-            color = .secondaryLabelColor
-        } else {
-            return nil
-        }
+    @objc private func refreshPressed() { onRefresh?() }
 
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = color.cgColor
-        dot.layer?.cornerRadius = 2.5
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            dot.widthAnchor.constraint(equalToConstant: 5),
-            dot.heightAnchor.constraint(equalToConstant: 5),
-        ])
+    @objc private func useResetPressed() { onUseReset?() }
 
-        let textLabel = label(text, size: 9, weight: .semibold, color: color)
-        let row = NSStackView(views: [dot, textLabel])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 5
-        row.edgeInsets = NSEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
-        row.wantsLayer = true
-        row.layer?.backgroundColor = color.withAlphaComponent(0.11).cgColor
-        row.layer?.cornerRadius = 9
-        return row
-    }
-
-    private func sectionLabel(_ text: String) -> NSTextField {
-        let field = label(text.uppercased(), size: 10, weight: .semibold, color: .secondaryLabelColor)
-        field.setAccessibilityLabel(text)
-        return field
-    }
-
-    private var cardSecondaryColor: NSColor {
-        appearanceColor(
-            light: NSColor(calibratedWhite: 0, alpha: 0.68),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.72)
-        )
-    }
-
-    private var cardTertiaryColor: NSColor {
-        appearanceColor(
-            light: NSColor(calibratedWhite: 0, alpha: 0.52),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.58)
-        )
-    }
-
-    private func appearanceColor(light: NSColor, dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-        }
-    }
-
-    private func messageLabel(_ text: String) -> NSTextField {
-        let field = label(text, size: 10, weight: .medium, color: .secondaryLabelColor)
-        field.maximumNumberOfLines = 2
-        return field
-    }
-
-    private func flexibleSpacer() -> NSView {
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return spacer
-    }
-
-    private func label(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
-        field.font = NSFont.systemFont(ofSize: size, weight: weight)
-        field.textColor = color
-        return field
-    }
-
-    @objc private func refreshPressed() {
-        onRefresh?()
-    }
+    @objc private func resetStylePressed() { onToggleResetStyle?() }
 
     @objc private func settingsPressed() { onSettings?() }
+
+    @objc private func quitPressed() { onQuit?() }
 
     @objc private func copyLoginCommand(_ sender: NSButton) {
         let provider = UsageRing.allCases[sender.tag]
@@ -570,33 +234,28 @@ final class MenuContentViewController: NSViewController {
         sender.title = "Copied"
         sender.setAccessibilityLabel("\(provider.title) login command copied")
     }
-
-    @objc private func quitPressed() {
-        onQuit?()
-    }
 }
 
-private final class UsagePaceBarView: NSView {
-    private let pace: UsagePace
-    private let tintColor: NSColor
+/// Remaining usage, with a marker where it would be when exactly on pace.
+private final class UsageBarView: NSView {
+    private let remainingPercent: Double
+    private let onPaceRemainingPercent: Double?
+    private let color: NSColor
 
-    init(pace: UsagePace, tintColor: NSColor) {
-        self.pace = pace
-        self.tintColor = tintColor
+    init(name: String, remainingPercent: Double, onPaceRemainingPercent: Double?, color: NSColor) {
+        self.remainingPercent = remainingPercent
+        self.onPaceRemainingPercent = onPaceRemainingPercent
+        self.color = color
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.progressIndicator)
-        setAccessibilityLabel("Usage pace")
-        setAccessibilityValue(
-            "\(UsageFormatting.percent(pace.usedPercent)) used; "
-                + "on pace is \(UsageFormatting.percent(pace.expectedUsedPercent))"
-        )
+        setAccessibilityLabel(name)
+        setAccessibilityValue("\(UsageFormatting.percent(remainingPercent)) left"
+            + (onPaceRemainingPercent.map { "; on pace is \(UsageFormatting.percent($0)) left" } ?? ""))
     }
 
-    @available(*, unavailable, message: "Use init(pace:tintColor:)")
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is unavailable")
-    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: 12)
@@ -606,18 +265,21 @@ private final class UsagePaceBarView: NSView {
         super.draw(dirtyRect)
 
         let track = NSRect(x: 0, y: 3, width: bounds.width, height: 6)
-        NSColor.separatorColor.withAlphaComponent(0.35).setFill()
-        NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3).fill()
+        let trackPath = NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3)
+        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        trackPath.fill()
 
-        let usedWidth = track.width * pace.usedPercent / 100
-        if usedWidth > 0 {
-            let usedTrack = NSRect(x: track.minX, y: track.minY, width: usedWidth, height: track.height)
-            tintColor.setFill()
-            NSBezierPath(roundedRect: usedTrack, xRadius: 3, yRadius: 3).fill()
+        NSGraphicsContext.saveGraphicsState()
+        trackPath.addClip()
+        color.setFill()
+        let fill = NSRect(x: 0, y: track.minY, width: track.width * remainingPercent / 100, height: track.height)
+        NSBezierPath(roundedRect: fill, xRadius: 3, yRadius: 3).fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        if let onPaceRemainingPercent {
+            let x = min(max(track.width * onPaceRemainingPercent / 100, 1), track.width - 1)
+            NSColor.labelColor.setFill()
+            NSRect(x: x - 1, y: 0, width: 2, height: bounds.height).fill()
         }
-
-        let markerX = min(max(track.width * pace.expectedUsedPercent / 100, 1), track.width - 1)
-        NSColor.labelColor.setFill()
-        NSRect(x: markerX - 1, y: 0, width: 2, height: bounds.height).fill()
     }
 }
