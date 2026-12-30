@@ -1,3 +1,5 @@
+Cursor and Grok Bot are now one provider, because they share an allowance. Settings has one switch for both and lets you choose which icon to show. Uso uses whichever of the two apps is signed in, starting with the one whose icon you chose. If you had only one of them on, its icon is kept; if you had both, Uso starts with Cursor's.
+
 The usage menu is now compact: each provider shows its icon, what is left, one pace label, and its reset time, separated by thin lines. Bars now shrink as you use your allowance, matching the rings and the percentages; they previously filled up. Refresh, Settings, and Quit are icons at the top. Settings uses the same design.
 
 Click a reset time to switch between the date and the time remaining, such as "Resets in 6d 20h". Uso remembers your choice.
@@ -21,8 +23,6 @@ Grok Bot's sign-in is encrypted with a Keychain password, so macOS asks whether 
 Limits that reset on a monthly billing cycle are now labeled **Monthly** instead of **Weekly**.
 
 Providers you turn off in Settings are no longer read. Uso does not open their credentials, ask for Keychain access, or request their usage. Turning a provider back on loads it right away.
-
-Some accounts get one unified allowance shared by Cursor and Grok Bot. Both providers then show that same allowance. To see it once, turn one of them off in Settings.
 
 Usage bars now show how far behind pace you are (for example "12% behind pace") instead of the percentage used.
 

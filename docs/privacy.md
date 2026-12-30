@@ -32,6 +32,10 @@ own login; this is a minimal inference request on your subscription, made at
 most every 15 minutes and only while the token is expired. Anthropic processes
 these requests under its own policies.
 
+Cursor and Grok Bot are one provider with one switch in Settings. Uso reads the
+sign-in of the app whose icon you chose, and the other app's when the first is
+missing, expired, or reports no usage.
+
 For Grok Bot, Uso reads the access token the Grok Bot desktop app saved in
 `~/Library/Application Support/Grok Bot/sand-secrets.json`. That token is
 encrypted with Grok Bot's `Grok Bot Safe Storage` Keychain password, which Uso

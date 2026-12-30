@@ -6,8 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let showsSettings: Bool
     private let client: UsageClient
     private let claudeClient = ClaudeUsageClient()
-    private let grokClient = GrokUsageClient()
-    private let cursorClient = CursorUsageClient()
+    private let cursorAllowanceClient = CursorAllowanceClient()
     private let antigravityClient = AntigravityUsageClient()
     private let settings = RingSettings()
     private let resetNotifications = ResetNotifications()
@@ -167,8 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch provider {
         case .codex: return client.load()
         case .claude: return claudeClient.load()
-        case .grok: return grokClient.load(retryingDeclinedKeychain: trigger.retriesDeclinedKeychain)
-        case .cursor: return cursorClient.load()
+        case .grok, .cursor:
+            return cursorAllowanceClient.load(preferring: provider, retryingDeclinedKeychain: trigger.retriesDeclinedKeychain)
         case .antigravity: return antigravityClient.load()
         }
     }

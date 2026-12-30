@@ -64,10 +64,10 @@ enum SelfCheck {
         let absent = UsagePresentation(snapshot: nil, issue: .notSignedIn, isRefreshing: false)
         let unavailable = UsagePresentation(snapshot: nil, issue: .unavailable, isRefreshing: false)
         let signedOutCache = UsagePresentation(snapshot: snapshot(usedPercent: 20), issue: .notSignedIn, isRefreshing: false)
-        guard settings.visible([.codex: absent, .claude: absent, .grok: absent]).isEmpty,
-              settings.visible([.codex: .loading, .claude: .loading, .grok: .loading]).isEmpty,
+        guard settings.visible([.codex: absent, .claude: absent, .cursor: absent]).isEmpty,
+              settings.visible([.codex: .loading, .claude: .loading, .cursor: .loading]).isEmpty,
               settings.visible([.codex: signedOutCache, .claude: unavailable]) == [.claude],
-              settings.visible([.codex: unavailable, .claude: absent, .grok: unavailable]) == [.codex, .grok] else { return false }
+              settings.visible([.codex: unavailable, .claude: absent, .cursor: unavailable]) == [.codex, .cursor] else { return false }
         settings.set(.claude, enabled: false)
         return settings.visible([.codex: absent, .claude: unavailable]).isEmpty
             && !absent.hasSignIn && unavailable.hasSignIn
@@ -95,7 +95,7 @@ enum SelfCheck {
         let absentLabels = labels(in: controller.view)
         return absentLabels.contains("Codex: run codex login")
             && absentLabels.contains("Claude: run claude auth login")
-            && absentLabels.contains("Grok Bot: open Grok Bot and sign in")
+            && absentLabels.contains("Grok Bot: open Cursor or Grok Bot and sign in")
     }
 
     private static func checkNestedRings() -> Bool {
@@ -250,13 +250,13 @@ enum SelfCheck {
         guard let defaults = UserDefaults(suiteName: name) else { return false }
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = RingSettings(defaults: defaults)
-        guard settings.enabled == UsageRing.allCases else { return false }
+        guard settings.enabled == [.codex, .claude, .cursor, .antigravity] else { return false }
         for ring in UsageRing.allCases { settings.set(ring, enabled: false) }
         guard RingSettings(defaults: defaults).enabled.isEmpty else { return false }
         defaults.removeObject(forKey: "enabledUsageProviders")
         defaults.removeObject(forKey: "knownUsageProviders")
         defaults.set(["codexWeekly", "claudeFiveHour"], forKey: "enabledUsageRings")
-        guard settings.enabled == UsageRing.allCases else { return false }
+        guard settings.enabled == [.codex, .claude, .cursor, .antigravity] else { return false }
         for ring in UsageRing.allCases { settings.set(ring, enabled: false) }
         settings.set(.claude, enabled: true)
         settings.set(.codex, enabled: true)
@@ -264,8 +264,18 @@ enum SelfCheck {
         guard RingSettings(defaults: defaults).enabled == [.codex, .claude] else { return false }
         defaults.removeObject(forKey: "knownUsageProviders")
         defaults.set(["claude"], forKey: "enabledUsageProviders")
-        return settings.enabled == [.claude, .grok, .cursor, .antigravity]
-            && RingSettings(defaults: defaults).enabled == [.claude, .grok, .cursor, .antigravity]
+        guard settings.enabled == [.claude, .cursor, .antigravity],
+              RingSettings(defaults: defaults).enabled == [.claude, .cursor, .antigravity] else { return false }
+        defaults.set(["claude", "grok"], forKey: "enabledUsageProviders")
+        defaults.removeObject(forKey: "sharedAllowanceIcon")
+        guard settings.sharedAllowanceIcon == .grok, settings.enabled == [.claude, .grok] else { return false }
+        settings.set(.grok, enabled: false)
+        guard settings.enabled == [.claude], settings.sharedAllowanceIcon == .grok else { return false }
+        settings.sharedAllowanceIcon = .cursor
+        guard settings.enabled == [.claude] else { return false }
+        settings.set(.cursor, enabled: true)
+        settings.sharedAllowanceIcon = .grok
+        return RingSettings(defaults: defaults).enabled == [.claude, .grok]
     }
 
     private static func checkRefreshSchedule() -> Bool {
@@ -573,7 +583,7 @@ enum SelfCheck {
             guard text.filter({ $0 == "Log in again" }).count == (needsLogin ? 3 : 0),
                   text.contains("Could not fetch Codex usage. Sign in to Codex, then refresh.") == needsLogin,
                   text.contains(needsLogin ? "Could not fetch Claude usage. Open Claude Code to renew its sign-in, then refresh." : "Usage temporarily unavailable"),
-                  !needsLogin || text.contains("Could not fetch Grok Bot usage. Open Grok Bot to renew its sign-in, then refresh."),
+                  !needsLogin || text.contains("Could not fetch Grok Bot usage. Open Cursor or Grok Bot to renew its sign-in, then refresh."),
                   !text.contains(where: { $0.contains("%") || $0.contains("Updated ") }) else { return false }
             for provider in UsageRing.allCases {
                 let limits = provider.limits(in: [provider: presentation])

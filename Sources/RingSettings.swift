@@ -14,7 +14,16 @@ enum UsageRing: String, CaseIterable {
         }
     }
 
-    var appName: String { self == .claude ? "Claude Code" : title }
+    /// Cursor and Grok Bot share one allowance, so at most one of them is enabled, as that allowance's icon.
+    static let sharedAllowance: [UsageRing] = [.cursor, .grok]
+
+    var appName: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .grok, .cursor: return "Cursor or Grok Bot"
+        case .codex, .antigravity: return title
+        }
+    }
 
     var loginCommand: String? {
         switch self {
@@ -89,6 +98,28 @@ final class RingSettings {
     private let criticalKey = "paceCriticalThreshold"
 
     var enabled: [UsageRing] {
+        let selection = storedSelection
+        let hidden = UsageRing.sharedAllowance.first { $0 != sharedAllowanceIcon }
+        return UsageRing.sharedAllowance.allSatisfy(selection.contains) ? selection.filter { $0 != hidden } : selection
+    }
+
+    var sharedAllowanceIcon: UsageRing {
+        get {
+            if let stored = defaults.string(forKey: sharedIconKey).flatMap(UsageRing.init(rawValue:)),
+               UsageRing.sharedAllowance.contains(stored) { return stored }
+            let selected = UsageRing.sharedAllowance.filter(storedSelection.contains)
+            return selected.count == 1 ? selected[0] : .cursor
+        }
+        set {
+            let isEnabled = enabled.contains(where: UsageRing.sharedAllowance.contains)
+            defaults.set(newValue.rawValue, forKey: sharedIconKey)
+            if isEnabled { set(newValue, enabled: true) }
+        }
+    }
+
+    private let sharedIconKey = "sharedAllowanceIcon"
+
+    private var storedSelection: [UsageRing] {
         var values: [String]
         if let stored = defaults.stringArray(forKey: key) {
             values = stored
@@ -113,6 +144,10 @@ final class RingSettings {
 
     func set(_ ring: UsageRing, enabled: Bool) {
         var selection = self.enabled
+        if UsageRing.sharedAllowance.contains(ring) {
+            defaults.set(ring.rawValue, forKey: sharedIconKey)
+            selection.removeAll(where: UsageRing.sharedAllowance.contains)
+        }
         selection.removeAll { $0 == ring }
         if enabled { selection.append(ring) }
         save(selection.map(\.rawValue))
@@ -131,6 +166,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let loginButton = NSSwitch()
     private let loginReviewButton = InterfaceStyle.button("Review…", target: nil, action: nil)
     private let notificationsButton = NSSwitch()
+    private let sharedIcon = InterfaceStyle.icon(nil)
+    private let sharedIconPicker = NSSegmentedControl()
     private let warningStepper = NSStepper()
     private let warningValue = NSTextField(labelWithString: "")
     private let warningDetail = NSTextField(wrappingLabelWithString: "")
@@ -159,13 +196,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         contentStack.spacing = 20
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let providerRows = UsageRing.allCases.enumerated().map { index, provider in
+        let providerRows = UsageRing.allCases.enumerated().filter { $0.element != .grok }.map { index, provider in
             let toggle = NSSwitch()
             toggle.target = self
             toggle.action = #selector(toggleRing(_:))
             toggle.controlSize = .small
             toggle.tag = index
             toggle.state = settings.enabled.contains(provider) ? .on : .off
+            if provider == .cursor { return sharedAllowanceRow(toggle: toggle) }
             toggle.setAccessibilityLabel("Show \(provider.title) in menu bar")
             toggle.toolTip = "Show \(provider.title) usage in the menu bar."
             return settingRow(title: provider.title, detail: nil, icon: InterfaceStyle.icon(provider.icon), control: toggle)
@@ -224,6 +262,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notificationsButton.state = settings.resetNotificationsEnabled ? .on : .off
         notificationsButton.setAccessibilityLabel("Notify about usage resets")
         notificationsButton.setAccessibilityHelp("Notify when a provider has more usage available, or when new Codex reset credits arrive.")
+        sharedIconPicker.segmentCount = UsageRing.sharedAllowance.count
+        sharedIconPicker.trackingMode = .selectOne
+        sharedIconPicker.controlSize = .small
+        sharedIconPicker.target = self
+        sharedIconPicker.action = #selector(sharedIconChanged(_:))
+        sharedIconPicker.setAccessibilityLabel("Cursor and Grok Bot icon")
         for (stepper, label) in [(warningStepper, "Yellow threshold, percent ahead of pace"), (criticalStepper, "Red threshold, percent ahead of pace")] {
             stepper.minValue = Double(PaceThresholds.range.lowerBound)
             stepper.maxValue = Double(PaceThresholds.range.upperBound)
@@ -240,6 +284,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guideButton.image = InterfaceStyle.symbol("questionmark.circle", size: 11)
         guideButton.imagePosition = .imageLeading
         guideButton.imageHugsTitle = true
+    }
+
+    private func sharedAllowanceRow(toggle: NSSwitch) -> NSView {
+        let selected = settings.sharedAllowanceIcon
+        toggle.action = #selector(toggleSharedAllowance(_:))
+        toggle.state = settings.enabled.contains(selected) ? .on : .off
+        toggle.setAccessibilityLabel("Show Cursor and Grok Bot usage in menu bar")
+        toggle.toolTip = "Show Cursor and Grok Bot usage in the menu bar."
+        for (index, provider) in UsageRing.sharedAllowance.enumerated() {
+            let image = provider.icon?.copy() as? NSImage
+            image?.size = NSSize(width: 14, height: 14)
+            image?.accessibilityDescription = provider.title
+            sharedIconPicker.setImage(image, forSegment: index)
+            sharedIconPicker.setWidth(30, forSegment: index)
+            sharedIconPicker.setToolTip("Show as \(provider.title)", forSegment: index)
+            sharedIconPicker.setSelected(provider == selected, forSegment: index)
+        }
+        sharedIcon.image = selected.icon
+        let controls = NSStackView(views: [sharedIconPicker, toggle])
+        controls.spacing = 10
+        return settingRow(title: "Cursor and Grok Bot", detail: NSTextField(labelWithString: "Shared allowance. Pick its icon."),
+                          icon: sharedIcon, control: controls)
+    }
+
+    @objc private func sharedIconChanged(_ sender: NSSegmentedControl) {
+        settings.sharedAllowanceIcon = UsageRing.sharedAllowance[sender.selectedSegment]
+        sharedIcon.image = settings.sharedAllowanceIcon.icon
+        onChange?()
+    }
+
+    @objc private func toggleSharedAllowance(_ sender: NSSwitch) {
+        settings.set(settings.sharedAllowanceIcon, enabled: sender.state == .on)
+        onChange?()
     }
 
     private func thresholdControl(_ value: NSTextField, _ stepper: NSStepper) -> NSView {

@@ -13,7 +13,8 @@ not supported for Codex. Claude requires a Claude Code subscription sign-in.
 Grok Bot requires the Grok Bot desktop app to be signed in. macOS asks for
 Keychain access to "Grok Bot Safe Storage"; choose Always Allow so it does
 not ask again on each launch. If you deny it, click Refresh to be asked again.
-Cursor requires the Cursor app to be signed in.
+Cursor requires the Cursor app to be signed in. Cursor and Grok Bot share one
+switch in Settings; either sign-in is enough.
 Antigravity requires the Antigravity app or IDE to be open and signed in, or
 the Antigravity CLI (brew install --cask antigravity-cli) signed in by running
 agy once. Otherwise Uso hides Antigravity.

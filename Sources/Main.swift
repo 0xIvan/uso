@@ -35,8 +35,7 @@ enum UsoMain {
             switch provider {
             case .codex: results[provider] = UsageClient(codexHome: codexHome).load()
             case .claude: results[provider] = ClaudeUsageClient().load()
-            case .grok: results[provider] = GrokUsageClient().load()
-            case .cursor: results[provider] = CursorUsageClient().load()
+            case .grok, .cursor: results[provider] = CursorAllowanceClient().load(preferring: provider)
             case .antigravity: results[provider] = AntigravityUsageClient().load()
             }
         }
